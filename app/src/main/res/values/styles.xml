@@ -14,6 +14,9 @@
         <item name="android:colorBackground">#292C35</item>
         <item name="android:textColorPrimary">#F2F3F5</item>
         <item name="android:textColorSecondary">#A7ADBA</item>
-        <item name="android:windowBackground">#292C35</item>
+        <item name="android:windowBackground">@drawable/dialog_surface</item>
+        <item name="android:windowMinWidthMajor">88%</item>
+        <item name="android:windowMinWidthMinor">88%</item>
+        <item name="android:backgroundDimAmount">0.58</item>
     </style>
 </resources>
