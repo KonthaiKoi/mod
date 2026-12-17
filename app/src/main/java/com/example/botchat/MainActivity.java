@@ -182,10 +182,27 @@ public class MainActivity extends Activity {
         typingView=text("",12,MUTED);body.addView(typingView);
         LinearLayout bar=row();bar.setPadding(dp(4),dp(6),dp(4),dp(4));bar.setBackground(shape(PANEL,14));
         TextView attach=subtleAction("＋",()->pickFile());bar.addView(attach);
+        TextView emojiButton=subtleAction("☺",()->showEmojiPicker());bar.addView(emojiButton);
         composer=field("ส่งข้อความใน #"+name,false);composer.setSingleLine(false);composer.setMinLines(1);composer.setMaxLines(4);bar.addView(composer,new LinearLayout.LayoutParams(0,-2,1));
         TextView send=action("➤",()->sendMessage());bar.addView(send);body.addView(bar);
         composer.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int before,int count){}public void afterTextChanged(Editable e){if(e.length()>0&&System.currentTimeMillis()-typedAt>5000){typedAt=System.currentTimeMillis();api("POST","/channels/"+channel+"/typing",new byte[0],null,r->{});}}});
         loadMessages();startPolling();
+    }
+    void showEmojiPicker(){
+        final Dialog dialog=new Dialog(this);
+        LinearLayout panel=col();panel.setPadding(dp(16),dp(14),dp(16),dp(18));panel.setBackground(shape(PANEL,22));
+        TextView title=heading("Emoji");panel.addView(title);
+        panel.addView(text("แตะ Emoji เพื่อแทรกลงในข้อความ",12,MUTED));gap(panel,10);
+        ScrollView scroll=new ScrollView(this);GridLayout grid=new GridLayout(this);grid.setColumnCount(6);
+        String[] emojis={"😀","😃","😄","😁","😆","😅","😂","🤣","😊","🙂","🙃","😉","😍","🥰","😘","😎","🤔","🤨","😴","😭","😢","😡","🤯","🥳","👍","👎","👏","🙏","❤️","🧡","💛","💚","💙","💜","✨","🔥","🎉","💯","👀","💀","🤝","💖","⭐","☀️","🌙","🍀","🐱","🐶","🍓","🍰","☕","🎮","🎧","📌","🚀","💻"};
+        for(String value:emojis){
+            TextView cell=text(value,25,TEXT);cell.setGravity(Gravity.CENTER);cell.setBackground(shape(PANEL2,10));
+            GridLayout.LayoutParams lp=new GridLayout.LayoutParams();lp.width=dp(48);lp.height=dp(48);lp.setMargins(dp(3),dp(3),dp(3),dp(3));grid.addView(cell,lp);
+            cell.setOnClickListener(v->{if(composer!=null){int pos=Math.max(0,composer.getSelectionStart());composer.getText().insert(pos,value);composer.requestFocus();}dialog.dismiss();});
+        }
+        scroll.addView(grid);panel.addView(scroll,new LinearLayout.LayoutParams(-1,dp(300)));
+        dialog.setContentView(panel);dialog.show();Window w=dialog.getWindow();
+        if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(-1,-2);w.setGravity(Gravity.BOTTOM);WindowManager.LayoutParams lp=w.getAttributes();lp.dimAmount=0.5f;w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setAttributes(lp);}
     }
     void sendMessage(){
         String value=composer.getText().toString().trim();if(value.isEmpty())return;
