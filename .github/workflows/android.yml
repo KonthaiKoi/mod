@@ -1,10 +1,11 @@
 name: Build BotChat Studio APK
 on:
   push:
-    branches: [ main, botchat-v2-preview, botchat-v3-redesign ]
+    branches: [ main, botchat-v2-preview, botchat-v3-redesign, botchat-v4-feature-complete ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 env:
   JAVA_VERSION: '17'
   GRADLE_VERSION: '8.7'
@@ -65,3 +66,10 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish signed APK release for version tags
+        if: startsWith(github.ref, 'refs/tags/v') && steps.signing-check.outputs.available == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app/build/outputs/apk/release/app-release.apk
+          generate_release_notes: true
