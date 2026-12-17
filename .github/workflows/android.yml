@@ -20,25 +20,38 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
-      - name: Validate signing secrets
+      - name: Compile debug APK
+        run: gradle --no-daemon :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BotChat-Studio-debug-preview
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Check whether stable signing is configured
+        id: signing-check
         env:
           KEYSTORE_B64: ${{ secrets.BOTCHAT_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.BOTCHAT_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.BOTCHAT_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.BOTCHAT_KEY_PASSWORD }}
         run: |
-          test -n "$KEYSTORE_B64" || (echo "::error::Missing BOTCHAT_KEYSTORE_BASE64 repository secret"; exit 1)
-          test -n "$KEYSTORE_PASSWORD" || (echo "::error::Missing BOTCHAT_KEYSTORE_PASSWORD repository secret"; exit 1)
-          test -n "$KEY_ALIAS" || (echo "::error::Missing BOTCHAT_KEY_ALIAS repository secret"; exit 1)
-          test -n "$KEY_PASSWORD" || (echo "::error::Missing BOTCHAT_KEY_PASSWORD repository secret"; exit 1)
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Stable release signing is not configured. Only a debug preview will be produced."
+          fi
       - name: Restore private signing key
+        if: steps.signing-check.outputs.available == 'true'
         env:
           KEYSTORE_B64: ${{ secrets.BOTCHAT_KEYSTORE_BASE64 }}
         run: |
           mkdir -p "$RUNNER_TEMP/botchat-signing"
           echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/botchat-signing/botchat-upload.jks"
           chmod 600 "$RUNNER_TEMP/botchat-signing/botchat-upload.jks"
-      - name: Build signed APK
+      - name: Build signed release APK
+        if: steps.signing-check.outputs.available == 'true'
         env:
           BOTCHAT_KEYSTORE_PATH: ${{ runner.temp }}/botchat-signing/botchat-upload.jks
           BOTCHAT_KEYSTORE_PASSWORD: ${{ secrets.BOTCHAT_KEYSTORE_PASSWORD }}
@@ -46,6 +59,7 @@ jobs:
           BOTCHAT_KEY_PASSWORD: ${{ secrets.BOTCHAT_KEY_PASSWORD }}
         run: gradle --no-daemon :app:assembleRelease
       - uses: actions/upload-artifact@v4
+        if: steps.signing-check.outputs.available == 'true'
         with:
           name: BotChat-Studio-release-apk
           path: app/build/outputs/apk/release/app-release.apk
