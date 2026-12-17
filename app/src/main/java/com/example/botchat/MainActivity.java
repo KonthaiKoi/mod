@@ -2,253 +2,453 @@ package com.example.botchat;
 
 import android.app.*;
 import android.content.*;
+import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.view.animation.DecelerateInterpolator;
 import android.net.Uri;
 import android.os.*;
-import android.text.InputType;
-import android.view.View;
+import android.security.keystore.*;
+import android.text.*;
+import android.text.method.LinkMovementMethod;
+import android.text.util.Linkify;
+import android.view.*;
+import android.view.Window;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
+import okhttp3.*;
 import org.json.*;
 import java.io.*;
-import java.net.*;
-import java.util.concurrent.*;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
+import java.security.KeyStore;
+import java.text.SimpleDateFormat;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import javax.crypto.*;
+import javax.crypto.spec.GCMParameterSpec;
 
 public class MainActivity extends Activity {
-    final ExecutorService io = Executors.newSingleThreadExecutor();
-    final Handler ui = new Handler(Looper.getMainLooper());
+    // BotChat 3: independent bot-account workspace, not a Discord user client.
+    static final int BG=0xFF202127, PANEL=0xFF292C35, PANEL2=0xFF30343F, CARD=0xFF353A46;
+    static final int TEXT=0xFFF2F3F5, MUTED=0xFFA7ADBA, ACCENT=0xFF6875F5, GREEN=0xFF3BA675, RED=0xFFE05D67;
+    static final String API="https://discord.com/api/v10";
+    final OkHttpClient http=new OkHttpClient.Builder().build();
+    final Handler ui=new Handler(Looper.getMainLooper());
     SharedPreferences prefs;
-    String token = "", guild, channel, replyTo, lastSeen = "";
-    int screen;
-    LinearLayout root, list;
-    ScrollView scroll;
-    EditText input;
+    String token="", botId="", botName="", botAvatar="", profileId="", guild="", channel="", channelName="", channelTopic="", replyTo="", editId="", status="online", language="th", mentionQuery="";
+    int screen=0, generation=0, reconnects=0, refreshSeconds=12;
+    boolean animationsEnabled=true, confirmDelete=true;
+    int mentionStart=-1, mentionEnd=-1;
+    Runnable mentionLookupTask;
+    Dialog mentionDialog;
+    boolean animateMessageBatch=true;
+    boolean visible=false, heartbeatAck=true, gatewayReady=false;
+    long heartbeatMs=0, typedAt=0;
+    Object sequence=JSONObject.NULL;
+    WebSocket socket;
+    Runnable heartbeat, reconnectTask, poll;
+    LinearLayout root, body, messages;
+    ScrollView messageScroll;
+    EditText composer;
+    TextView typingView;
+    final LinkedHashMap<String,JSONObject> guilds=new LinkedHashMap<>();
+    final ArrayList<JSONObject> channels=new ArrayList<>();
+    final LinkedHashMap<String,Bitmap> avatarCache=new LinkedHashMap<String,Bitmap>(64,0.75f,true){protected boolean removeEldestEntry(Map.Entry<String,Bitmap> e){return size()>64;}};
+    final Set<String> avatarPending=ConcurrentHashMap.newKeySet();
+
     interface Done { void run(String body) throws Exception; }
 
-    final Runnable poll = new Runnable() {
-        public void run() {
-            if (screen != 3) return;
-            loadMessages();
-            ui.postDelayed(this, 4000);
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
+        getWindow().getDecorView().setSystemUiVisibility(0);
+        prefs=getSharedPreferences("botchat_v3",MODE_PRIVATE);
+        profileId=prefs.getString("active_profile","");
+        status=prefs.getString("status","online");
+        language=prefs.getString("language","th");
+        animationsEnabled=prefs.getBoolean("animations",true);
+        confirmDelete=prefs.getBoolean("confirm_delete",true);
+        refreshSeconds=prefs.getInt("refresh_seconds",12);
+        if(!profileId.isEmpty()) loadProfile(profileId);
+        if(token.isEmpty()) accountPicker(); else { loadGuildCache(); accountHome(); refreshBotProfile(); }
+    }
+    @Override protected void onStart(){super.onStart();visible=true;if(!token.isEmpty())connectGateway();if(screen==4)startPolling();}
+    @Override protected void onStop(){super.onStop();visible=false;stopPolling();disconnectGateway();}
+    int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
+    String tr(String th,String en){return "en".equals(language)?en:th;}
+    String cleanName(String value,String fallback){if(value==null)return fallback;String v=value.trim();if(v.isEmpty()||v.equalsIgnoreCase("null")||v.equalsIgnoreCase("undefined"))return fallback;return v;}
+    AlertDialog.Builder dialog(){return new AlertDialog.Builder(this,R.style.BotChatDialog);}
+    void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+    GradientDrawable shape(int color,int radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
+    LinearLayout col(){LinearLayout x=new LinearLayout(this);x.setOrientation(1);return x;}
+    LinearLayout row(){LinearLayout x=new LinearLayout(this);x.setOrientation(0);x.setGravity(Gravity.CENTER_VERTICAL);return x;}
+    TextView text(String s,int size,int color){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setGravity(Gravity.CENTER_VERTICAL);return t;}
+    TextView heading(String s){TextView t=text(s,21,TEXT);t.setTypeface(null,Typeface.BOLD);t.setPadding(0,dp(8),0,dp(10));return t;}
+    TextView action(String s,Runnable r){TextView t=text(s,14,Color.WHITE);t.setGravity(Gravity.CENTER);t.setPadding(dp(14),dp(12),dp(14),dp(12));t.setBackground(shape(ACCENT,12));t.setOnClickListener(v->r.run());return t;}
+    TextView subtleAction(String s,Runnable r){TextView t=text(s,14,TEXT);t.setGravity(Gravity.CENTER);t.setPadding(dp(12),dp(10),dp(12),dp(10));t.setBackground(shape(PANEL2,10));t.setOnClickListener(v->r.run());return t;}
+    EditText field(String hint,boolean secret){EditText e=new EditText(this);e.setSingleLine(!hint.toLowerCase().contains("ข้อความ"));e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setHint(hint);e.setTextSize(15);e.setPadding(dp(14),dp(10),dp(14),dp(10));e.setBackground(shape(PANEL2,10));if(secret)e.setInputType(129);return e;}
+    void page(String title,int number){
+        generation++;screen=number;stopPolling();
+        root=col();root.setBackgroundColor(BG);
+        LinearLayout top=row();top.setPadding(dp(18),dp(12),dp(18),dp(12));top.setBackgroundColor(PANEL);
+        TextView brand=text("BOTCHAT STUDIO",12,ACCENT);brand.setTypeface(null,Typeface.BOLD);top.addView(brand);
+        TextView titleView=text("  /  "+title,17,TEXT);titleView.setTypeface(null,Typeface.BOLD);top.addView(titleView,new LinearLayout.LayoutParams(0,-2,1));
+        TextView more=text("⋯",27,TEXT);more.setGravity(Gravity.CENTER);more.setOnClickListener(v->globalMenu());top.addView(more,new LinearLayout.LayoutParams(dp(40),dp(40)));
+        root.addView(top);body=col();body.setPadding(dp(16),dp(14),dp(16),dp(16));root.addView(body,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);animateIn(body,0);
+    }
+    void animateIn(View view,int index){if(!animationsEnabled)return;view.setAlpha(0f);view.setTranslationY(dp(9));view.animate().alpha(1f).translationY(0f).setStartDelay(index*18L).setDuration(220L).setInterpolator(new DecelerateInterpolator()).start();}
+    LinearLayout scrollBody(){
+        ScrollView s=new ScrollView(this);s.setFillViewport(false);LinearLayout c=col();s.addView(c);body.addView(s,new LinearLayout.LayoutParams(-1,0,1));return c;
+    }
+    void card(LinearLayout parent,View child){LinearLayout wrap=col();wrap.setPadding(dp(14),dp(12),dp(14),dp(12));wrap.setBackground(shape(CARD,14));wrap.addView(child);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(10);parent.addView(wrap,p);}
+    void gap(LinearLayout p,int h){View v=new View(this);p.addView(v,new LinearLayout.LayoutParams(1,dp(h)));}
+    String accountKey(String id){return "account_"+id;}
+    JSONObject accounts(){try{return new JSONObject(prefs.getString("accounts","{}"));}catch(Exception e){return new JSONObject();}}
+    void saveAccounts(JSONObject a){prefs.edit().putString("accounts",a.toString()).apply();}
+    void loadProfile(String id){
+        profileId=id;token="";botId="";botName="";botAvatar="";try{JSONObject a=accounts().optJSONObject(id);if(a==null)return;token=unseal(a.optString("token",""));botId=cleanName(a.optString("botId",""),"");botName=cleanName(a.optString("name",""),"");botAvatar=cleanName(a.optString("avatar",""),"");}catch(Exception e){token="";toast("อ่านข้อมูลบัญชีไม่ได้ กรุณาเพิ่ม Token ใหม่");}
+    }
+    void accountPicker(){
+        page("บัญชีบอท",0);LinearLayout c=scrollBody();
+        c.addView(heading("Bot accounts"));
+        TextView intro=text("จัดการบัญชีบอทแยกจากบัญชีผู้ใช้ Discord",14,MUTED);c.addView(intro);gap(c,16);
+        JSONObject a=accounts();JSONArray names=a.names();
+        if(names!=null)for(int i=0;i<names.length();i++){String id=names.optString(i);JSONObject item=a.optJSONObject(id);if(item==null)continue;
+            LinearLayout r=row();LinearLayout info=col();TextView n=text(item.optString("name","Discord Bot"),16,TEXT);n.setTypeface(null,Typeface.BOLD);info.addView(n);info.addView(text("Bot ID: "+item.optString("botId","—"),12,MUTED));r.addView(info,new LinearLayout.LayoutParams(0,-2,1));r.addView(action("เลือก",()->{disconnectGateway();loadProfile(id);prefs.edit().putString("active_profile",id).apply();loadGuildCache();accountHome();connectGateway();}));card(c,r);
         }
-    };
-
-    @Override public void onCreate(Bundle b) {
-        super.onCreate(b);
-        prefs = getSharedPreferences("p", MODE_PRIVATE);
-        token = prefs.getString("token", "");
-        if (token.isEmpty() || prefs.getString("server", "").isEmpty()) login(); else guilds();
+        gap(c,8);c.addView(action("+ เพิ่มบัญชีบอท",()->addAccount()));
+        c.addView(text("ใช้ Bot Token จาก Discord Developer Portal เท่านั้น อย่าใส่ User Token และอย่าแชร์ Token ให้ผู้อื่น",12,MUTED));
     }
-    @Override protected void onStop() { super.onStop(); ui.removeCallbacks(poll); }
-    @Override protected void onStart() { super.onStart(); if (screen == 3) ui.post(poll); }
-
-    void page(String title) {
-        ui.removeCallbacks(poll);
-        root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xFF313338);
-        root.setFitsSystemWindows(true);
-        TextView t = text(title, 20);
-        t.setBackgroundColor(0xFF1E1F22);
-        root.addView(t);
-        list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        scroll = new ScrollView(this);
-        scroll.addView(list);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(root);
-    }
-    TextView text(String s, int size) {
-        TextView t = new TextView(this);
-        t.setText(s); t.setTextSize(size); t.setTextColor(0xFFDBDEE1);
-        t.setPadding(32, 24, 32, 24);
-        return t;
-    }
-    Button button(LinearLayout parent, String label, View.OnClickListener l) {
-        Button x = new Button(this);
-        x.setText(label); x.setAllCaps(false); x.setOnClickListener(l);
-        parent.addView(x);
-        return x;
-    }
-    void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
-
-    void login() {
-        screen = 0;
-        page("เข้าสู่ระบบบอท");
-        EditText tk = new EditText(this);
-        tk.setHint("โทเคนบอท");
-        tk.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        EditText g = new EditText(this);
-        g.setHint("Server ID (จำเป็น)");
-        g.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_CLASS_NUMBER);
-        g.setText(prefs.getString("server", ""));
-        list.addView(tk); list.addView(g);
-        list.addView(text("Bot Token ใช้ดึงรายชื่อเซิร์ฟเวอร์แบบ OAuth ไม่ได้ กรุณาใส่ Server ID ที่เชิญบอทไว้", 13));
-        button(list, "เข้าสู่ระบบ", v -> {
-            String enteredToken = tk.getText().toString().trim();
-            String enteredServer = g.getText().toString().trim();
-            if (enteredToken.isEmpty() || enteredServer.isEmpty()) {
-                toast("กรุณากรอก Bot Token และ Server ID"); return;
-            }
-            token = enteredToken;
-            prefs.edit().putString("token", token).putString("server", enteredServer).apply();
-            guilds();
-        });
-    }
-
-    void guilds() {
-        screen = 1;
-        page("เซิร์ฟเวอร์");
-        button(list, "ออกจากระบบ (ลบโทเคน)", v -> { prefs.edit().clear().apply(); token = ""; login(); });
-        guild = prefs.getString("server", "");
-        TextView info = text("Server ID: " + guild, 14);
-        list.addView(info);
-        button(list, "เปิดรายการช่องแชต", v -> channels());
-        api("GET", "/guilds/" + guild, null, null, body -> {
-            if (screen != 1) return;
-            JSONObject server = new JSONObject(body);
-            info.setText("เซิร์ฟเวอร์: " + server.optString("name", guild));
-        });
-    }
-
-    void channels() {
-        screen = 2;
-        page("ช่องแชต");
-        api("GET", "/guilds/" + guild + "/channels", null, null, body -> {
-            if (screen != 2) return;
-            JSONArray a = new JSONArray(body);
-            java.util.List<JSONObject> c = new java.util.ArrayList<>();
-            for (int i = 0; i < a.length(); i++) {
-                int type = a.getJSONObject(i).getInt("type");
-                if (type == 0 || type == 5) c.add(a.getJSONObject(i));
-            }
-            c.sort((x, y) -> x.optInt("position") - y.optInt("position"));
-            for (JSONObject o : c) {
-                String id = o.getString("id"), name = o.getString("name");
-                button(list, "# " + name, v -> chat(id, name));
-            }
-        });
-    }
-
-    void chat(String id, String name) {
-        screen = 3; channel = id; replyTo = null; lastSeen = "";
-        page("# " + name);
-        LinearLayout bar = new LinearLayout(this);
-        button(bar, "รูป", v -> {
-            Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-            i.setType("image/*");
-            startActivityForResult(i, 1);
-        });
-        input = new EditText(this);
-        input.setHint("ส่งข้อความ");
-        input.setTextColor(0xFFFFFFFF);
-        bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
-        button(bar, "ส่ง", v -> send());
-        root.addView(bar);
-        ui.post(poll);
-    }
-
-    void send() {
-        String s = input.getText().toString().trim();
-        if (s.isEmpty()) return;
-        try {
-            JSONObject o = new JSONObject().put("content", s);
-            if (replyTo != null) o.put("message_reference", new JSONObject().put("message_id", replyTo));
-            api("POST", "/channels/" + channel + "/messages", o.toString().getBytes("UTF-8"), "application/json", r -> {
-                input.setText(""); input.setHint("ส่งข้อความ"); replyTo = null; loadMessages();
+    void addAccount(){
+        page("เพิ่มบัญชีบอท",1);LinearLayout c=scrollBody();c.addView(heading("เชื่อมต่อ Bot Token"));
+        c.addView(text("วาง Token ของบอทที่คุณเป็นเจ้าของหรือได้รับอนุญาตให้จัดการ",14,MUTED));gap(c,14);
+        EditText t=field("Bot Token",true);c.addView(t);gap(c,12);
+        c.addView(action("ตรวจสอบ Token",()->{String value=t.getText().toString().trim();if(value.isEmpty()){toast("กรุณากรอก Token");return;}token=value;
+            api("GET","/users/@me",null,r->{JSONObject me=new JSONObject(r);botId=cleanName(me.optString("id",""),"");botName=cleanName(me.optString("global_name",""),cleanName(me.optString("username",""),"Discord Bot"));botAvatar=cleanName(me.optString("avatar",""),"");profileId=UUID.randomUUID().toString();
+                JSONObject item=new JSONObject().put("name",botName).put("botId",botId).put("avatar",botAvatar).put("token",seal(token));JSONObject all=accounts();all.put(profileId,item);saveAccounts(all);prefs.edit().putString("active_profile",profileId).apply();guilds.clear();saveGuildCache();toast("เชื่อมต่อ "+botName+" สำเร็จ");accountHome();connectGateway();
             });
-        } catch (Exception e) { toast(e.toString()); }
+        }));
+        gap(c,10);c.addView(subtleAction("กลับไปหน้าบัญชี",()->accountPicker()));
     }
 
-    @Override protected void onActivityResult(int req, int res, Intent data) {
-        super.onActivityResult(req, res, data);
-        if (req != 1 || res != RESULT_OK || data == null) return;
-        try (InputStream in = getContentResolver().openInputStream(data.getData())) {
-            String mime = getContentResolver().getType(data.getData());
-            String ext = mime == null ? "png" : mime.substring(mime.indexOf('/') + 1);
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            out.write(("--XX\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"image." + ext
-                    + "\"\r\nContent-Type: " + mime + "\r\n\r\n").getBytes("UTF-8"));
-            copy(in, out);
-            out.write("\r\n--XX--\r\n".getBytes("UTF-8"));
-            api("POST", "/channels/" + channel + "/messages", out.toByteArray(),
-                    "multipart/form-data; boundary=XX", r -> loadMessages());
-        } catch (Exception e) { toast(e.toString()); }
+    SecretKey key() throws Exception {
+        KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
+        if(ks.containsAlias("botchat_v3_aes"))return (SecretKey)ks.getKey("botchat_v3_aes",null);
+        KeyGenerator g=KeyGenerator.getInstance("AES","AndroidKeyStore");
+        g.init(new KeyGenParameterSpec.Builder("botchat_v3_aes",KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT).setBlockModes("GCM").setEncryptionPaddings("NoPadding").build());return g.generateKey();
+    }
+    String seal(String value)throws Exception{Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,key());return android.util.Base64.encodeToString(c.getIV(),2)+":"+android.util.Base64.encodeToString(c.doFinal(value.getBytes("UTF-8")),2);}
+    String unseal(String value)throws Exception{if(value.isEmpty())return "";String[] p=value.split(":");Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,android.util.Base64.decode(p[0],2)));return new String(c.doFinal(android.util.Base64.decode(p[1],2)),"UTF-8");}
+
+    String guildPref(){return "guild_cache_"+profileId;}
+    void loadGuildCache(){guilds.clear();try{JSONArray a=new JSONArray(prefs.getString(guildPref(),"[]"));for(int i=0;i<a.length();i++){JSONObject g=a.getJSONObject(i);guilds.put(g.optString("id"),g);}}catch(Exception ignored){}}
+    void saveGuildCache(){JSONArray a=new JSONArray();for(JSONObject g:guilds.values())a.put(g);prefs.edit().putString(guildPref(),a.toString()).apply();}
+    void refreshBotProfile(){if(token.isEmpty())return;api("GET","/users/@me",null,r->{JSONObject me=new JSONObject(r);String freshId=cleanName(me.optString("id",""),botId);String freshName=cleanName(me.optString("global_name",""),cleanName(me.optString("username",""),botName));if(!freshId.isEmpty())botId=freshId;if(!freshName.isEmpty())botName=freshName;botAvatar=cleanName(me.optString("avatar",""),botAvatar);try{JSONObject all=accounts(),item=all.optJSONObject(profileId);if(item!=null){item.put("botId",botId).put("name",botName).put("avatar",botAvatar);saveAccounts(all);}}catch(Exception ignored){}if(screen==2)accountHome();});}
+    void accountHome(){
+        page(tr("ภาพรวมบัญชี","Account overview"),2);LinearLayout c=scrollBody();
+        LinearLayout profile=row();ImageView avatar=new ImageView(this);avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);GradientDrawable circle=new GradientDrawable();circle.setShape(GradientDrawable.OVAL);circle.setColor(ACCENT);avatar.setBackground(circle);avatar.setClipToOutline(true);loadAvatar(botId,botAvatar,avatar);profile.addView(avatar,new LinearLayout.LayoutParams(dp(58),dp(58)));
+        LinearLayout identity=col();TextView name=text(cleanName(botName,tr("พื้นที่ทำงานบอท","Bot workspace")),20,TEXT);name.setTypeface(null,Typeface.BOLD);identity.addView(name);identity.addView(text("BOT ACCOUNT  •  "+cleanName(botId,"—"),12,MUTED));LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(0,-2,1);ip.leftMargin=dp(14);profile.addView(identity,ip);card(c,profile);gap(c,10);
+        card(c,text("เลือกเซิร์ฟเวอร์ด้วย Server ID ที่คุณกรอกเอง เพื่อไม่ให้รายการเซิร์ฟเวอร์แสดงขึ้นมาโดยอัตโนมัติ",13,MUTED));
+        c.addView(action("กรอก Server ID",()->serverPicker()));gap(c,10);
+        c.addView(subtleAction("จัดการบัญชีบอท",()->accountPicker()));gap(c,10);
+        c.addView(subtleAction("การตั้งค่าบอทและสถานะ",()->settings()));
+        gap(c,18);c.addView(text("หมายเหตุ: รายการเซิร์ฟเวอร์มาจาก Gateway ของบอท ไม่ใช่รายการเซิร์ฟเวอร์ของบัญชีผู้ใช้",12,MUTED));
+    }
+    void serverPicker(){
+        page("เชื่อมต่อเซิร์ฟเวอร์",3);
+        LinearLayout c=scrollBody();
+        c.addView(heading("Enter Server ID"));
+        c.addView(text("กรอก Server ID ด้วยตัวเองทุกครั้ง ระบบจะไม่แสดงรายชื่อเซิร์ฟเวอร์ขึ้นมาอัตโนมัติ",14,MUTED));
+        gap(c,16);
+        EditText id=field("กรอก Server ID เช่น 123456789012345678",false);
+        id.setSingleLine(true); id.setInputType(2); c.addView(id);
+        gap(c,12);
+        c.addView(action("ตรวจสอบและเข้าเซิร์ฟเวอร์",()->verifyGuild(id.getText().toString().trim())));
+        gap(c,10); c.addView(subtleAction("กลับภาพรวมบัญชี",()->accountHome()));
+        gap(c,18); c.addView(text("หมายเหตุ: บอทต้องอยู่ในเซิร์ฟเวอร์นั้น และต้องมีสิทธิ์อ่านข้อมูลที่ต้องการใช้งาน",12,MUTED));
+    }
+    void confirmGuild(JSONObject item){
+        EditText id=field("ยืนยัน Server ID",false);id.setText(item.optString("id"));
+        dialog().setTitle(item.optString("name")).setMessage("กรอกหรือยืนยัน ID ของเซิร์ฟเวอร์ก่อนเข้า").setView(id).setNegativeButton("ยกเลิก",null).setPositiveButton("เข้าเซิร์ฟเวอร์",(d,w)->verifyGuild(id.getText().toString().trim())).show();
+    }
+    void manualGuild(){EditText e=field("Server ID",false);dialog().setTitle("เพิ่มเซิร์ฟเวอร์ด้วย ID").setView(e).setNegativeButton("ยกเลิก",null).setPositiveButton("ตรวจสอบ",(d,w)->verifyGuild(e.getText().toString().trim())).show();}
+    void verifyGuild(String id){if(!id.matches("[0-9]{17,20}")){toast("รูปแบบ Server ID ไม่ถูกต้อง");return;}guild=id;api("GET","/guilds/"+id,null,r->{JSONObject g=new JSONObject(r);guild=g.optString("id");toast("เข้าเซิร์ฟเวอร์ "+cleanName(g.optString("name",""),"Discord Server")+" สำเร็จ");serverHome(g);});}
+    void serverHome(JSONObject g){
+        guild=g.optString("id");page("เซิร์ฟเวอร์",5);LinearLayout c=scrollBody();c.addView(heading(cleanName(g.optString("name",""),"Discord Server")));
+        c.addView(text("SERVER ID  •  "+guild,12,MUTED));gap(c,12);
+        c.addView(action("ดูช่องข้อความทั้งหมด",()->loadChannels()));gap(c,10);
+        c.addView(subtleAction("กลับรายการเซิร์ฟเวอร์",()->serverPicker()));
+        gap(c,8);c.addView(subtleAction("ข้อมูลเซิร์ฟเวอร์ / โหลดใหม่",()->verifyGuild(guild)));
+    }
+    void loadChannels(){
+        page("ช่องในเซิร์ฟเวอร์",6);LinearLayout c=scrollBody();c.addView(heading("Channels"));
+        EditText filter=field("ค้นหาช่องข้อความ...",false);filter.setSingleLine(true);c.addView(filter);
+        gap(c,8);c.addView(subtleAction("‹ กลับเซิร์ฟเวอร์",()->verifyGuild(guild)));gap(c,10);
+        LinearLayout list=col();c.addView(list);
+        api("GET","/guilds/"+guild+"/channels",null,r->{channels.clear();JSONArray a=new JSONArray(r);for(int i=0;i<a.length();i++)channels.add(a.getJSONObject(i));channels.sort((x,y)->Integer.compare(x.optInt("position"),y.optInt("position")));renderChannelGroups(list,filter.getText().toString());});
+        filter.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int count,int after){}public void onTextChanged(CharSequence s,int st,int before,int count){renderChannelGroups(list,s.toString());}public void afterTextChanged(Editable e){}});
+    }
+    void renderChannelGroups(LinearLayout list,String query){
+        list.removeAllViews();String q=query==null?"":query.trim().toLowerCase(Locale.ROOT);
+        LinkedHashMap<String,JSONObject> categories=new LinkedHashMap<>();LinkedHashMap<String,ArrayList<JSONObject>> grouped=new LinkedHashMap<>();ArrayList<JSONObject> uncategorized=new ArrayList<>();
+        for(JSONObject ch:channels)if(ch.optInt("type")==4)categories.put(ch.optString("id"),ch);
+        for(JSONObject ch:channels){int type=ch.optInt("type");if(type==4)continue;if(type!=0&&type!=5&&type!=15&&type!=16&&type!=2&&type!=13)continue;
+            String parent=ch.optString("parent_id","");if(parent.isEmpty()||!categories.containsKey(parent))uncategorized.add(ch);else grouped.computeIfAbsent(parent,k->new ArrayList<>()).add(ch);
+        }
+        for(Map.Entry<String,JSONObject> entry:categories.entrySet()){String id=entry.getKey();JSONObject cat=entry.getValue();ArrayList<JSONObject> items=grouped.get(id);if(items==null)items=new ArrayList<>();ArrayList<JSONObject> matches=filterChannels(items,q);if(!q.isEmpty()&&matches.isEmpty())continue;
+            addCategoryHeader(list,cat,id);if(!q.isEmpty()||!prefs.getBoolean("collapsed_"+guild+"_"+id,false))for(JSONObject ch:matches)addChannelRow(list,ch);
+        }
+        ArrayList<JSONObject> loose=filterChannels(uncategorized,q);if(!loose.isEmpty()){addChannelLabel(list,q.isEmpty()?"ไม่มีหมวดหมู่":"ผลการค้นหา");for(JSONObject ch:loose)addChannelRow(list,ch);}
+        if(list.getChildCount()==0)list.addView(text("ไม่พบช่องที่ค้นหา",13,MUTED));
+    }
+    ArrayList<JSONObject> filterChannels(ArrayList<JSONObject> items,String q){ArrayList<JSONObject> out=new ArrayList<>();for(JSONObject ch:items)if(q.isEmpty()||ch.optString("name").toLowerCase(Locale.ROOT).contains(q))out.add(ch);return out;}
+    void addCategoryHeader(LinearLayout list,JSONObject category,String id){boolean collapsed=prefs.getBoolean("collapsed_"+guild+"_"+id,false);TextView header=text((collapsed?"›  ":"⌄  ")+category.optString("name").toUpperCase(Locale.ROOT),11,MUTED);header.setTypeface(null,Typeface.BOLD);header.setPadding(dp(5),dp(15),dp(5),dp(7));header.setOnClickListener(v->{prefs.edit().putBoolean("collapsed_"+guild+"_"+id,!collapsed).apply();renderChannelGroups(list,"");});list.addView(header);}
+    void addChannelLabel(LinearLayout list,String label){TextView header=text(label.toUpperCase(Locale.ROOT),11,MUTED);header.setTypeface(null,Typeface.BOLD);header.setPadding(dp(5),dp(12),0,dp(6));list.addView(header);}
+    void addChannelRow(LinearLayout list,JSONObject ch){
+        int type=ch.optInt("type");String name=ch.optString("name"),id=ch.optString("id");String icon=type==5?"◈  ":type==15?"▤  ":type==16?"▧  ":type==2||type==13?"◖  ":"#  ";String suffix=(type==2||type==13)?"  ·  Voice":type==15||type==16?"  ·  Forum":"";
+        TextView item=text(icon+name+suffix+"     ›",14,TEXT);item.setPadding(dp(12),dp(12),dp(8),dp(12));item.setBackground(shape(PANEL,10));
+        item.setOnClickListener(v->{if(type==0||type==5)openChat(id,name);else if(type==2||type==13)toast("Voice channel ยังไม่รองรับการโทรในเวอร์ชันนี้");else toast("ช่อง Forum ใช้โพสต์และ Thread ซึ่งยังไม่รองรับในเวอร์ชันนี้");});
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(5);list.addView(item,p);animateIn(item,list.getChildCount());
     }
 
-    void loadMessages() {
-        String ch = channel;
-        api("GET", "/channels/" + ch + "/messages?limit=50", null, null, body -> {
-            if (screen != 3 || !ch.equals(channel) || body.equals(lastSeen)) return;
-            lastSeen = body;
-            JSONArray a = new JSONArray(body);
-            list.removeAllViews();
-            for (int i = a.length() - 1; i >= 0; i--) {
-                JSONObject m = a.getJSONObject(i);
-                String id = m.getString("id");
-                String who = m.getJSONObject("author").getString("username");
-                StringBuilder s = new StringBuilder(who + "\n" + m.optString("content"));
-                JSONArray files = m.optJSONArray("attachments");
-                for (int j = 0; files != null && j < files.length(); j++)
-                    s.append("\n").append(files.getJSONObject(j).getString("url"));
-                JSONArray rs = m.optJSONArray("reactions");
-                for (int j = 0; rs != null && j < rs.length(); j++)
-                    s.append("  ").append(rs.getJSONObject(j).getJSONObject("emoji").optString("name"))
-                     .append(rs.getJSONObject(j).getInt("count"));
-                TextView t = text(s.toString(), 15);
-                t.setAutoLinkMask(android.text.util.Linkify.WEB_URLS);
-                t.setText(s.toString());
-                t.setOnLongClickListener(v -> { actions(id, who); return true; });
-                list.addView(t);
+    void openChat(String id,String name){
+        channel=id;channelName=name;channelTopic="";animateMessageBatch=true;for(JSONObject item:channels)if(id.equals(item.optString("id"))){channelTopic=item.optString("topic","");break;}replyTo=null;editId=null;mentionQuery="";page("# "+name,4);
+        LinearLayout tools=row();tools.addView(subtleAction("‹ ช่อง",()->loadChannels()),new LinearLayout.LayoutParams(-2,-2));tools.addView(text("   "+name,15,TEXT),new LinearLayout.LayoutParams(0,-2,1));tools.addView(subtleAction("📌",()->showPinnedMessages()));tools.addView(subtleAction("↻",()->loadMessages()));body.addView(tools);if(!channelTopic.isEmpty()){TextView topic=text(channelTopic,11,MUTED);topic.setPadding(dp(5),dp(6),dp(5),dp(8));body.addView(topic);}
+        messageScroll=new ScrollView(this);messageScroll.setFillViewport(false);messages=col();messages.setPadding(dp(4),dp(10),dp(4),dp(10));messageScroll.addView(messages);body.addView(messageScroll,new LinearLayout.LayoutParams(-1,0,1));
+        typingView=text("",12,MUTED);body.addView(typingView);
+        LinearLayout bar=row();bar.setPadding(dp(4),dp(6),dp(4),dp(4));bar.setBackground(shape(PANEL,14));
+        TextView attach=subtleAction("＋",()->pickFile());bar.addView(attach);
+        TextView emojiButton=subtleAction("☺",()->showEmojiPicker());bar.addView(emojiButton);
+        composer=field("ส่งข้อความใน #"+name,false);composer.setSingleLine(false);composer.setMinLines(1);composer.setMaxLines(4);composer.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2000)});bar.addView(composer,new LinearLayout.LayoutParams(0,-2,1));
+        TextView mention=subtleAction("@",()->promptMentionSearch());bar.addView(mention);TextView send=action("➤",()->sendMessage());bar.addView(send);body.addView(bar);
+        composer.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int before,int count){scheduleMentionLookup(s.toString());}public void afterTextChanged(Editable e){if(e.length()>0&&System.currentTimeMillis()-typedAt>5000){typedAt=System.currentTimeMillis();api("POST","/channels/"+channel+"/typing",new byte[0],null,r->{});}}});
+        loadMessages();startPolling();
+    }
+    void showEmojiPicker(){
+        final Dialog dialog=new Dialog(this);
+        LinearLayout panel=col();panel.setPadding(dp(16),dp(14),dp(16),dp(18));panel.setBackground(shape(PANEL,22));
+        TextView title=heading("Emoji");panel.addView(title);
+        panel.addView(text("แตะ Emoji เพื่อแทรกลงในข้อความ",12,MUTED));gap(panel,10);
+        ScrollView scroll=new ScrollView(this);GridLayout grid=new GridLayout(this);grid.setColumnCount(6);
+        String[] emojis={"😀","😃","😄","😁","😆","😅","😂","🤣","😊","🙂","🙃","😉","😍","🥰","😘","😎","🤔","🤨","😴","😭","😢","😡","🤯","🥳","👍","👎","👏","🙏","❤️","🧡","💛","💚","💙","💜","✨","🔥","🎉","💯","👀","💀","🤝","💖","⭐","☀️","🌙","🍀","🐱","🐶","🍓","🍰","☕","🎮","🎧","📌","🚀","💻"};
+        for(String value:emojis){
+            TextView cell=text(value,25,TEXT);cell.setGravity(Gravity.CENTER);cell.setBackground(shape(PANEL2,10));
+            GridLayout.LayoutParams lp=new GridLayout.LayoutParams();lp.width=dp(48);lp.height=dp(48);lp.setMargins(dp(3),dp(3),dp(3),dp(3));grid.addView(cell,lp);
+            cell.setOnClickListener(v->{if(composer!=null){int pos=Math.max(0,composer.getSelectionStart());composer.getText().insert(pos,value);composer.requestFocus();}dialog.dismiss();});
+        }
+        scroll.addView(grid);panel.addView(scroll,new LinearLayout.LayoutParams(-1,dp(300)));
+        dialog.setContentView(panel);dialog.show();Window w=dialog.getWindow();
+        if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(-1,-2);w.setGravity(Gravity.BOTTOM);WindowManager.LayoutParams lp=w.getAttributes();lp.dimAmount=0.5f;w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setAttributes(lp);}
+    }
+    void sendMessage(){
+        String value=composer.getText().toString().trim();if(value.isEmpty())return;if(value.length()>2000){toast("ข้อความยาวเกินขีดจำกัด 2,000 ตัวอักษร");return;}
+        try{JSONObject j=new JSONObject().put("content",value).put("allowed_mentions",allowedMentions(value));if(replyTo!=null&&editId==null)j.put("message_reference",new JSONObject().put("message_id",replyTo));
+            String path="/channels/"+channel+"/messages"+(editId==null?"":"/"+editId);
+            api(editId==null?"POST":"PATCH",path,j.toString().getBytes("UTF-8"),"application/json",r->{composer.setText("");replyTo=null;editId=null;composer.setHint("ส่งข้อความใน #"+channelName);hideKeyboard();loadMessages();});
+        }catch(Exception e){toast("สร้างข้อความไม่สำเร็จ");}
+    }
+    JSONObject allowedMentions(String content)throws Exception{JSONArray users=new JSONArray();java.util.regex.Matcher m=java.util.regex.Pattern.compile("<@!?([0-9]{17,20})>").matcher(content);HashSet<String> seen=new HashSet<>();while(m.find()){String id=m.group(1);if(seen.add(id))users.put(id);}JSONObject allowed=new JSONObject();if(users.length()>0)allowed.put("users",users);else allowed.put("parse",new JSONArray());return allowed;}
+    void scheduleMentionLookup(String content){if(composer==null)return;int cursor=Math.max(0,Math.min(composer.getSelectionStart(),content.length()));String before=content.substring(0,cursor);int at=before.lastIndexOf("@");if(at<0||(at>0&&(before.substring(at-1,at).equals("<")||Character.isLetterOrDigit(before.charAt(at-1))))){mentionQuery="";if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);return;}String query=before.substring(at+1);if(query.contains(" ")||query.contains("\n")){mentionQuery="";return;}if(query.isEmpty()){mentionQuery="";if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);return;}if(query.equals(mentionQuery))return;mentionQuery=query;mentionStart=at;mentionEnd=cursor;if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);final String q=query;final int st=mentionStart,en=mentionEnd;mentionLookupTask=()->lookupMentionMembers(q,st,en);ui.postDelayed(mentionLookupTask,450);}
+    void promptMentionSearch(){EditText search=field("ค้นหาชื่อหรือชื่อเล่นสมาชิก",false);dialog().setTitle("เพิ่มการกล่าวถึงสมาชิก").setMessage("เลือกสมาชิกเพื่อแทรก @mention ลงในข้อความ").setView(search).setNegativeButton("ยกเลิก",null).setPositiveButton("ค้นหา",(d,w)->lookupMentionMembers(search.getText().toString().trim(),-1,-1)).show();}
+    void lookupMentionMembers(String query,int start,int end){if(query==null||query.trim().isEmpty())return;String q=query.trim();String selectedChannel=channel;int requestGeneration=generation;api("GET","/guilds/"+guild+"/members/search?query="+Uri.encode(q)+"&limit=8",null,r->{if(requestGeneration!=generation||!selectedChannel.equals(channel)||(start>=0&&!q.equals(mentionQuery)))return;showMentionMembers(new JSONArray(r),q,start,end);});}
+    void showMentionMembers(JSONArray found,String query,int start,int end){if(mentionDialog!=null&&mentionDialog.isShowing())mentionDialog.dismiss();mentionDialog=new Dialog(this);LinearLayout panel=col();panel.setPadding(dp(18),dp(16),dp(18),dp(18));panel.setBackground(shape(PANEL,20));TextView title=heading("เลือกสมาชิก");title.setTextSize(18);panel.addView(title);panel.addView(text("ผลการค้นหา: "+query,12,MUTED));gap(panel,8);ScrollView scroll=new ScrollView(this);LinearLayout list=col();scroll.addView(list);
+        for(int i=0;i<found.length();i++){JSONObject member=found.optJSONObject(i);if(member==null)continue;JSONObject user=member.optJSONObject("user");if(user==null)user=new JSONObject();String id=user.optString("id","");String nick=cleanName(member.optString("nick",""),cleanName(user.optString("global_name",""),cleanName(user.optString("username",""),"สมาชิก")));String username=cleanName(user.optString("username",""),nick);LinearLayout option=col();option.setPadding(dp(12),dp(10),dp(12),dp(10));option.setBackground(shape(PANEL2,12));TextView n=text(nick,14,TEXT);n.setTypeface(null,Typeface.BOLD);option.addView(n);option.addView(text("@"+username+"  ·  "+id,11,MUTED));LinearLayout.LayoutParams op=new LinearLayout.LayoutParams(-1,-2);op.bottomMargin=dp(6);list.addView(option,op);option.setOnClickListener(v->{mentionDialog.dismiss();insertMention(id,start,end);});}
+        if(list.getChildCount()==0)list.addView(text("ไม่พบสมาชิก หรือบอทไม่มีสิทธิ์ค้นหาสมาชิก",13,MUTED));panel.addView(scroll,new LinearLayout.LayoutParams(-1,dp(280)));mentionDialog.setContentView(panel);mentionDialog.show();Window w=mentionDialog.getWindow();if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(-1,-2);w.setGravity(Gravity.BOTTOM);}}
+    void insertMention(String userId,int start,int end){if(composer==null||userId.isEmpty())return;Editable e=composer.getText();int a=start<0?Math.max(0,composer.getSelectionStart()):Math.max(0,Math.min(start,e.length()));int b=end<0?a:Math.max(a,Math.min(end,e.length()));e.replace(a,b,"<@"+userId+"> ");composer.setSelection(Math.min(e.length(),a+userId.length()+4));composer.requestFocus();mentionQuery="";}
+    void hideKeyboard(){try{((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(composer.getWindowToken(),0);}catch(Exception ignored){}}
+    void pickFile(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivityForResult(i,71);}
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request!=71||result!=RESULT_OK||data==null||data.getData()==null)return;
+        Uri uri=data.getData();
+        try {
+            String mime=getContentResolver().getType(uri); if(mime==null)mime="application/octet-stream";
+            String filename="upload";
+            Cursor cursor=getContentResolver().query(uri,null,null,null,null);
+            if(cursor!=null){try{int col=cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);if(cursor.moveToFirst()&&col>=0)filename=cursor.getString(col);}finally{cursor.close();}}
+            filename=filename.replace("/", "_").replace("\\", "_").replace("\r", "_").replace("\n", "_");
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            try(InputStream in=getContentResolver().openInputStream(uri)){
+                if(in==null)throw new IOException("Unable to open selected file");
+                byte[] buffer=new byte[8192];int total=0;
+                for(int n;(n=in.read(buffer))!=-1;){total+=n;if(total>25*1024*1024)throw new IOException("File exceeds 25 MB limit");out.write(buffer,0,n);}
             }
-            scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+            RequestBody file=RequestBody.create(out.toByteArray(),MediaType.parse(mime));
+            MultipartBody body=new MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("files[0]",filename,file).build();
+            apiBody("POST","/channels/"+channel+"/messages",body,r->{toast("ส่งไฟล์แล้ว");loadMessages();});
+        }catch(Exception e){toast(e.getMessage()!=null&&e.getMessage().contains("25 MB")?"ไฟล์ใหญ่เกิน 25 MB":"แนบไฟล์ไม่สำเร็จ ตรวจสอบชนิดไฟล์และสิทธิ์ของบอท");}
+    }
+    void startPolling(){stopPolling();poll=new Runnable(){public void run(){if(screen==4&&visible){loadMessages();ui.postDelayed(this,refreshSeconds*1000L);}}};ui.postDelayed(poll,refreshSeconds*1000L);}
+    void stopPolling(){if(poll!=null)ui.removeCallbacks(poll);}
+    void loadMessages(){
+        String selected=channel;api("GET","/channels/"+selected+"/messages?limit=50",null,r->{if(screen!=4||!selected.equals(channel))return;boolean bottom=!messageScroll.canScrollVertically(1);messages.removeAllViews();JSONArray a=new JSONArray(r);boolean animate=animateMessageBatch;animateMessageBatch=false;
+            for(int i=a.length()-1;i>=0;i--)renderMessage(a.getJSONObject(i),animate);if(bottom)messageScroll.post(()->messageScroll.fullScroll(View.FOCUS_DOWN));
         });
     }
-
-    void actions(String id, String who) {
-        String[] items = {"ตอบกลับ", "👍", "❤️", "😂"};
-        new AlertDialog.Builder(this).setItems(items, (d, i) -> {
-            if (i == 0) { replyTo = id; input.setHint("ตอบกลับ " + who); return; }
-            api("PUT", "/channels/" + channel + "/messages/" + id + "/reactions/" + Uri.encode(items[i]) + "/@me",
-                    new byte[0], null, r -> loadMessages());
-        }).show();
+    void renderMessage(JSONObject m,boolean animate)throws Exception{
+        JSONObject author=m.optJSONObject("author");if(author==null)author=new JSONObject();String id=m.optString("id"),uid=author.optString("id",""),name=cleanName(author.optString("global_name",""),cleanName(author.optString("username",""),tr("ผู้ใช้ไม่ทราบชื่อ","Unknown user"))),raw=m.optString("content","");
+        LinearLayout card=col();card.setPadding(dp(10),dp(9),dp(10),dp(9));card.setBackground(shape(PANEL,12));
+        LinearLayout head=row();
+        FrameLayout avatarFrame=new FrameLayout(this);
+        ImageView avatar=new ImageView(this);avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);GradientDrawable avatarCircle=new GradientDrawable();avatarCircle.setShape(GradientDrawable.OVAL);avatarCircle.setColor(ACCENT);avatarCircle.setStroke(dp(1),0xFF5965D9);avatar.setBackground(avatarCircle);avatar.setClipToOutline(true);
+        avatarFrame.addView(avatar,new FrameLayout.LayoutParams(-1,-1));
+        loadAvatar(uid,author.optString("avatar",""),avatar);
+        JSONObject decoration=author.optJSONObject("avatar_decoration_data");
+        if(decoration!=null&&!decoration.optString("asset","").isEmpty()){
+            ImageView deco=new ImageView(this);deco.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            avatarFrame.addView(deco,new FrameLayout.LayoutParams(-1,-1));
+            loadImage("https://cdn.discordapp.com/avatar-decoration-presets/"+decoration.optString("asset")+".png?size=96",deco);
+        }
+        head.addView(avatarFrame,new LinearLayout.LayoutParams(dp(42),dp(42)));final String profileName=name,profileUid=uid;final JSONObject profileAuthor=author;avatar.setOnClickListener(v->showUserProfile(profileName,profileUid,profileAuthor));
+        LinearLayout meta=col();TextView authorView=text(name+(uid.equals(botId)?"  •  BOT":""),14,TEXT);authorView.setTypeface(null,Typeface.BOLD);meta.addView(authorView);
+        String time=m.optString("timestamp");TextView stamp=text(formatTime(time)+(m.isNull("edited_timestamp")?"":"  •  แก้ไขแล้ว"),10,MUTED);meta.addView(stamp);LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(0,-2,1);mp.leftMargin=dp(8);head.addView(meta,mp);
+        card.addView(head);
+        if(!raw.isEmpty()){TextView content=text(humanizeMentions(raw,m.optJSONArray("mentions")),14,TEXT);content.setGravity(Gravity.TOP);content.setPadding(dp(38),dp(7),0,dp(4));content.setAutoLinkMask(Linkify.WEB_URLS|Linkify.EMAIL_ADDRESSES);content.setMovementMethod(LinkMovementMethod.getInstance());card.addView(content);}
+        JSONArray attachments=m.optJSONArray("attachments");for(int i=0;attachments!=null&&i<attachments.length();i++){JSONObject f=attachments.getJSONObject(i);TextView file=text("▧  "+f.optString("filename","ไฟล์แนบ")+"  ↗",12,ACCENT);file.setPadding(dp(38),dp(5),0,dp(5));file.setOnClickListener(v->openUrl(f.optString("url")));card.addView(file);}
+        JSONArray embeds=m.optJSONArray("embeds");for(int i=0;embeds!=null&&i<embeds.length();i++){JSONObject e=embeds.getJSONObject(i);String desc=e.optString("title")+(e.optString("description").isEmpty()?"":"\n"+e.optString("description"));if(!desc.isEmpty()){TextView ev=text(desc,12,MUTED);ev.setPadding(dp(38),dp(4),0,dp(4));card.addView(ev);}}
+        JSONArray reactions=m.optJSONArray("reactions");if(reactions!=null&&reactions.length()>0){LinearLayout rr=row();for(int i=0;i<reactions.length();i++){JSONObject x=reactions.getJSONObject(i);String emoji=x.optJSONObject("emoji")==null?"?":x.getJSONObject("emoji").optString("name");TextView chip=text(emoji+" "+x.optInt("count"),12,TEXT);chip.setPadding(dp(8),dp(5),dp(8),dp(5));chip.setBackground(shape(PANEL2,8));chip.setOnClickListener(v->react(id,emoji));LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-2,-2);rp.rightMargin=dp(5);rr.addView(chip,rp);}card.addView(rr);}
+        card.setOnLongClickListener(v->{messageMenu(id,name,raw,uid.equals(botId));return true;});
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(8);messages.addView(card,p);if(animate)animateIn(card,Math.min(messages.getChildCount(),6));
     }
-
-    static void copy(InputStream in, OutputStream out) throws IOException {
-        byte[] buf = new byte[8192];
-        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+    String humanizeMentions(String raw,JSONArray users){if(users==null)return raw;String out=raw;for(int i=0;i<users.length();i++){JSONObject u=users.optJSONObject(i);if(u==null)continue;String id=u.optString("id","");String name=cleanName(u.optString("global_name",""),cleanName(u.optString("username",""),"สมาชิก"));if(!id.isEmpty())out=out.replace("<@"+id+">","@"+name).replace("<@!"+id+">","@"+name);}return out;}
+    void showUserProfile(String name,String id,JSONObject author){if(id.isEmpty())return;String type=author.optBoolean("bot")?"BOT":"MEMBER";dialog().setTitle(name).setMessage(type+"\nUser ID: "+id).setPositiveButton("คัดลอก ID",(d,w)->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("user_id",id));toast("คัดลอก User ID แล้ว");}).setNegativeButton("ปิด",null).show();}
+    String formatTime(String iso){try{java.text.SimpleDateFormat in=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss",Locale.US);Date d=in.parse(iso.substring(0,19));return new SimpleDateFormat("dd MMM  HH:mm",Locale.getDefault()).format(d);}catch(Exception e){return iso;}}
+    void openUrl(String u){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(u)));}catch(Exception e){toast("เปิดลิงก์ไม่ได้");}}
+    void messageMenu(String id,String author,String raw,boolean mine){
+        final Dialog dialog=new Dialog(this);
+        LinearLayout sheet=col();sheet.setPadding(dp(18),dp(14),dp(18),dp(20));sheet.setBackground(shape(PANEL,22));
+        View handle=new View(this);handle.setBackground(shape(MUTED,4));LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(dp(38),dp(4));hp.gravity=Gravity.CENTER;sheet.addView(handle,hp);
+        TextView title=heading("ข้อความจาก "+author);title.setTextSize(17);sheet.addView(title);
+        sheet.addView(text("เลือกการกระทำ หรือแตะ Reaction ด้านล่าง",12,MUTED));gap(sheet,10);
+        HorizontalScrollView reactions=new HorizontalScrollView(this);reactions.setHorizontalScrollBarEnabled(false);LinearLayout reactionRow=row();
+        String[] quick={"👍","❤️","😂","😮","😢","🎉","🔥","👀"};
+        for(String emoji:quick){TextView chip=text(emoji,22,TEXT);chip.setGravity(Gravity.CENTER);chip.setBackground(shape(PANEL2,14));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(dp(48),dp(44));cp.rightMargin=dp(7);reactionRow.addView(chip,cp);chip.setOnClickListener(v->{dialog.dismiss();react(id,emoji);});}
+        reactions.addView(reactionRow);sheet.addView(reactions);gap(sheet,12);
+        String path="/channels/"+channel+"/messages/"+id;
+        addMenuAction(sheet,"↩   ตอบกลับ","เขียนข้อความโดยอ้างอิงข้อความนี้",()->{replyTo=id;editId=null;composer.setHint("ตอบกลับ "+author);composer.requestFocus();dialog.dismiss();},false);
+        addMenuAction(sheet,"＋   เพิ่ม Reaction","เลือก Emoji เพิ่มเติม",()->{dialog.dismiss();EditText e=field("Emoji หรือ Custom Emoji",false);dialog().setTitle("เพิ่ม Reaction").setView(e).setNegativeButton("ยกเลิก",null).setPositiveButton("เพิ่ม",(x,y)->{if(!e.getText().toString().trim().isEmpty())react(id,e.getText().toString().trim());}).show();},false);
+        addMenuAction(sheet,"▣   คัดลอกข้อความ","คัดลอกเนื้อหาไปยังคลิปบอร์ด",()->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("message",raw));toast("คัดลอกแล้ว");dialog.dismiss();},false);
+        addMenuAction(sheet,"↗   คัดลอกลิงก์ข้อความ","เปิดข้อความนี้จาก Discord",()->{String link="https://discord.com/channels/"+guild+"/"+channel+"/"+id;((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("message_link",link));toast("คัดลอกลิงก์ข้อความแล้ว");dialog.dismiss();},false);
+        if(mine){
+            addMenuAction(sheet,"✎   แก้ไขข้อความ","แก้ไขข้อความที่บอทส่ง",()->{editId=id;replyTo=null;composer.setText(raw);composer.setHint("แก้ไขข้อความ");composer.requestFocus();dialog.dismiss();},false);
+            addMenuAction(sheet,"📌   ปักหมุดข้อความ","เพิ่มข้อความนี้ไว้ในรายการปักหมุด",()->{dialog.dismiss();api("PUT",path+"/pins",new byte[0],null,r->{toast("ปักหมุดข้อความแล้ว");loadMessages();});},false);
+            addMenuAction(sheet,"⌫   ลบข้อความ","ลบข้อความนี้ออกจากช่อง",()->{dialog.dismiss();Runnable remove=()->api("DELETE",path,null,r->loadMessages());if(confirmDelete)dialog().setMessage("ยืนยันลบข้อความนี้?").setNegativeButton("ยกเลิก",null).setPositiveButton("ลบ",(x,y)->remove.run()).show();else remove.run();},true);
+        }
+        addMenuAction(sheet,"⚑   ข้อมูลข้อความ","คัดลอก Message ID",()->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("message_id",id));toast("คัดลอก Message ID แล้ว");dialog.dismiss();},false);
+        dialog.setContentView(sheet);
+        dialog.show();
+        Window w=dialog.getWindow();
+        if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(-1,-2);w.setGravity(Gravity.BOTTOM);w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);WindowManager.LayoutParams lp=w.getAttributes();lp.dimAmount=0.55f;w.setAttributes(lp);}
     }
-
-    void api(String method, String path, byte[] data, String type, Done done) {
-        String auth = "Bot " + token;
-        io.execute(() -> {
-            try {
-                HttpURLConnection c = (HttpURLConnection) new URL("https://discord.com/api/v10" + path).openConnection();
-                c.setRequestMethod(method);
-                c.setConnectTimeout(10000); c.setReadTimeout(20000);
-                c.setRequestProperty("Authorization", auth);
-                c.setRequestProperty("User-Agent", "DiscordBot (https://example.com, 1.0)");
-                if (type != null) c.setRequestProperty("Content-Type", type);
-                if (data != null) {
-                    c.setDoOutput(true);
-                    try (OutputStream o = c.getOutputStream()) { o.write(data); }
-                }
-                int code = c.getResponseCode();
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
-                if (in != null) copy(in, out);
-                String body = out.toString("UTF-8");
-                ui.post(() -> {
-                    try {
-                        if (code >= 400) toast("ผิดพลาด " + code + ": " + body);
-                        else done.run(body);
-                    } catch (Exception e) { toast(e.toString()); }
-                });
-            } catch (Exception e) { ui.post(() -> toast(e.toString())); }
+    void showPinnedMessages(){api("GET","/channels/"+channel+"/pins",null,r->{JSONArray a=new JSONArray(r);final Dialog d=new Dialog(this);LinearLayout panel=col();panel.setPadding(dp(18),dp(14),dp(18),dp(18));panel.setBackground(shape(PANEL,20));panel.addView(heading("Pinned messages"));ScrollView scroll=new ScrollView(this);LinearLayout list=col();scroll.addView(list);for(int i=0;i<a.length();i++){JSONObject m=a.optJSONObject(i);if(m==null)continue;JSONObject author=m.optJSONObject("author");if(author==null)author=new JSONObject();String name=cleanName(author.optString("global_name",""),cleanName(author.optString("username",""),"Unknown user"));String content=m.optString("content","(ไม่มีข้อความ)");TextView item=text(name+"\n"+content,13,TEXT);item.setPadding(dp(12),dp(10),dp(12),dp(10));item.setBackground(shape(PANEL2,10));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(6);list.addView(item,p);item.setOnClickListener(v->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("message",content));toast("คัดลอกข้อความที่ปักหมุดแล้ว");d.dismiss();});}if(a.length()==0)list.addView(text("ยังไม่มีข้อความที่ปักหมุด",13,MUTED));panel.addView(scroll,new LinearLayout.LayoutParams(-1,dp(300)));panel.addView(subtleAction("ปิด",d::dismiss));d.setContentView(panel);d.show();Window w=d.getWindow();if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(-1,-2);w.setGravity(Gravity.BOTTOM);}});}
+    void addMenuAction(LinearLayout parent,String title,String subtitle,Runnable run,boolean danger){
+        LinearLayout item=col();item.setPadding(dp(12),dp(10),dp(12),dp(10));item.setBackground(shape(danger?0xFF482D35:PANEL2,12));
+        TextView t=text(title,14,danger?0xFFFF858D:TEXT);t.setTypeface(null,Typeface.BOLD);item.addView(t);
+        item.addView(text(subtitle,11,MUTED));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(7);parent.addView(item,p);item.setOnClickListener(v->run.run());
+    }
+    void loadAvatar(String userId,String hash,ImageView view){
+        if(userId==null||userId.isEmpty())return;
+        if(hash==null||hash.isEmpty()){int index=0;try{index=(int)(Long.parseUnsignedLong(userId)%6);}catch(Exception ignored){}loadImage("https://cdn.discordapp.com/embed/avatars/"+index+".png",view);return;}
+        String ext=hash.startsWith("a_")?"gif":"png";
+        loadImage("https://cdn.discordapp.com/avatars/"+userId+"/"+hash+"."+ext+"?size=96",view);
+    }
+    void loadImage(String url,ImageView view){
+        Bitmap cached=avatarCache.get(url);if(cached!=null){view.setImageBitmap(cached);return;}
+        if(!avatarPending.add(url))return;
+        Request request=new Request.Builder().url(url).build();
+        http.newCall(request).enqueue(new Callback(){
+            public void onFailure(Call call,IOException e){avatarPending.remove(url);}
+            public void onResponse(Call call,Response response)throws IOException{
+                try(ResponseBody body=response.body()){
+                    if(!response.isSuccessful()||body==null)return;
+                    byte[] bytes=body.bytes();Bitmap bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+                    if(bitmap!=null)ui.post(()->{avatarCache.put(url,bitmap);view.setImageBitmap(bitmap);});
+                }finally{avatarPending.remove(url);}
+            }
         });
     }
+    void react(String id,String emoji){api("PUT","/channels/"+channel+"/messages/"+id+"/reactions/"+Uri.encode(emoji)+"/@me",new byte[0],null,r->loadMessages());}
 
-    @Override public void onBackPressed() {
-        if (screen == 3) channels();
-        else if (screen == 2) guilds();
-        else super.onBackPressed();
+    void settings(){
+        page(tr("การตั้งค่า","Settings"),7);LinearLayout c=scrollBody();c.addView(heading(tr("การตั้งค่าทั่วไป","General settings")));
+        c.addView(text(tr("ภาษาแอป: "+("en".equals(language)?"English":"ไทย"),"App language: "+("en".equals(language)?"English":"Thai")),14,MUTED));gap(c,8);c.addView(action(tr("เปลี่ยนภาษา","Change language"),()->chooseLanguage()));gap(c,10);
+        c.addView(text(tr("สถานะบอทปัจจุบัน: ","Current bot status: ")+status,14,MUTED));gap(c,10);c.addView(action(tr("เปลี่ยนสถานะบอท","Change bot status"),()->chooseStatus()));gap(c,10);
+        c.addView(subtleAction("แอนิเมชัน: "+(animationsEnabled?"เปิด":"ปิด"),()->{animationsEnabled=!animationsEnabled;prefs.edit().putBoolean("animations",animationsEnabled).apply();settings();}));gap(c,8);
+        c.addView(subtleAction("ยืนยันก่อนลบข้อความ: "+(confirmDelete?"เปิด":"ปิด"),()->{confirmDelete=!confirmDelete;prefs.edit().putBoolean("confirm_delete",confirmDelete).apply();settings();}));gap(c,8);
+        c.addView(subtleAction("รีเฟรชแชตทุก "+refreshSeconds+" วินาที",()->chooseRefreshRate()));gap(c,8);
+        c.addView(subtleAction("ตรวจสอบอัปเดต BotChat Studio",()->checkForUpdates()));gap(c,8);
+        c.addView(subtleAction("สลับบัญชีบอท",()->{disconnectGateway();accountPicker();}));
+        gap(c,10);c.addView(subtleAction("ออกจากบัญชีนี้",()->dialog().setMessage("นำบัญชีนี้ออกจากเครื่อง?").setNegativeButton("ยกเลิก",null).setPositiveButton("นำออก",(d,w)->{JSONObject a=accounts();a.remove(profileId);saveAccounts(a);disconnectGateway();token="";botId="";botName="";profileId="";prefs.edit().remove("active_profile").apply();accountPicker();}).show()));
+        gap(c,18);c.addView(text("Token ถูกเข้ารหัสด้วย Android Keystore ในเครื่องนี้ แต่การเข้ารหัสไม่ได้ทำให้ Token ปลอดภัยหากอุปกรณ์ถูกเข้าถึงโดยผู้อื่น",12,MUTED));
     }
+    int compareVersions(String left,String right){String[] a=left.replaceFirst("(?i)^v","").split("\\D+");String[] b=right.replaceFirst("(?i)^v","").split("\\D+");int size=Math.max(a.length,b.length);for(int i=0;i<size;i++){int x=i<a.length&&!a[i].isEmpty()?Integer.parseInt(a[i]):0;int y=i<b.length&&!b[i].isEmpty()?Integer.parseInt(b[i]):0;if(x!=y)return Integer.compare(x,y);}return 0;}
+    void chooseRefreshRate(){String[] labels={"8 วินาที","12 วินาที","20 วินาที","30 วินาที"};int[] values={8,12,20,30};int checked=1;for(int i=0;i<values.length;i++)if(values[i]==refreshSeconds)checked=i;dialog().setTitle("ความถี่รีเฟรชแชต").setSingleChoiceItems(labels,checked,(d,i)->{refreshSeconds=values[i];prefs.edit().putInt("refresh_seconds",refreshSeconds).apply();d.dismiss();settings();if(screen==4)startPolling();}).setNegativeButton("ยกเลิก",null).show();}
+    void checkForUpdates(){toast("กำลังตรวจสอบเวอร์ชันล่าสุด...");Request req=new Request.Builder().url("https://api.github.com/repos/KonthaiKoi/mod/releases/latest").header("Accept","application/vnd.github+json").build();http.newCall(req).enqueue(new Callback(){public void onFailure(Call c,IOException e){ui.post(()->toast("ตรวจสอบอัปเดตไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วลองอีกครั้ง"));}public void onResponse(Call c,Response response)throws IOException{try(ResponseBody rb=response.body()){String raw=rb==null?"":rb.string();int code=response.code();ui.post(()->{try{if(code==404){toast("ยังไม่มี Release อย่างเป็นทางการ");return;}if(code>=400){toast("ตรวจสอบอัปเดตไม่สำเร็จ ("+code+")");return;}JSONObject release=new JSONObject(raw);String tag=release.optString("tag_name","");JSONArray assets=release.optJSONArray("assets");String download="";for(int i=0;assets!=null&&i<assets.length();i++){JSONObject asset=assets.optJSONObject(i);if(asset!=null&&asset.optString("name","").toLowerCase(Locale.ROOT).endsWith(".apk")){download=asset.optString("browser_download_url","");break;}}String current=getPackageManager().getPackageInfo(getPackageName(),0).versionName;if(compareVersions(tag,current)<=0){toast("คุณใช้เวอร์ชันล่าสุดแล้ว");return;}if(download.isEmpty()){dialog().setTitle("พบ "+tag).setMessage("มีเวอร์ชันใหม่ แต่ยังไม่มี APK แนบใน Release").setPositiveButton("เปิดหน้า Release",(d,w)->openUrl(release.optString("html_url"))).setNegativeButton("ปิด",null).show();return;}final String url=download;dialog().setTitle("พบ BotChat "+tag).setMessage("เวอร์ชันปัจจุบัน: "+current+"\nระบบจะเปิดหน้าดาวน์โหลด APK เมื่อติดตั้ง Android จะตรวจสอบลายเซ็นและขออนุญาตตามปกติ").setPositiveButton("ดาวน์โหลด",(d,w)->openUrl(url)).setNegativeButton("ภายหลัง",null).show();}catch(Exception e){toast("อ่านข้อมูลอัปเดตไม่ได้");}});}}});}
+    void chooseLanguage(){String[] values={"ไทย (Thai)","English"};dialog().setTitle(tr("เลือกภาษา","Choose language")).setSingleChoiceItems(values,"en".equals(language)?1:0,(d,i)->{language=i==1?"en":"th";prefs.edit().putString("language",language).apply();d.dismiss();settings();}).setNegativeButton(tr("ยกเลิก","Cancel"),null).show();}
+    void chooseStatus(){String[] values={"online","idle","dnd","invisible"};dialog().setTitle(tr("สถานะบอท","Bot status")).setItems(values,(d,i)->{status=values[i];prefs.edit().putString("status",status).apply();sendPresence();settings();}).show();}
+    void sendPresence(){try{if(socket!=null)socket.send(new JSONObject().put("op",3).put("d",new JSONObject().put("since",JSONObject.NULL).put("activities",new JSONArray()).put("status",status).put("afk",false)).toString());}catch(Exception ignored){}}
+    void globalMenu(){String[] a={tr("ภาพรวมบัญชี","Account overview"),tr("เซิร์ฟเวอร์","Servers"),tr("ช่องข้อความ","Channels"),tr("ตั้งค่า","Settings"),tr("บัญชีบอท","Bot accounts")};dialog().setItems(a,(d,i)->{if(i==0)accountHome();else if(i==1)serverPicker();else if(i==2)loadChannels();else if(i==3)settings();else accountPicker();}).show();}
+
+    void connectGateway(){
+        if(socket!=null||!visible||token.isEmpty())return;gatewayReady=false;
+        Request request=new Request.Builder().url("wss://gateway.discord.gg/?v=10&encoding=json").build();
+        socket=http.newWebSocket(request,new WebSocketListener(){
+            @Override public void onMessage(WebSocket ws,String s){ui.post(()->gateway(ws,s));}
+            @Override public void onFailure(WebSocket ws,Throwable t,Response r){ui.post(()->scheduleReconnect(ws));}
+            @Override public void onClosed(WebSocket ws,int code,String reason){ui.post(()->{if(socket==ws)socket=null;if(visible&&!token.isEmpty())scheduleReconnect(null);});}
+            @Override public void onClosing(WebSocket ws,int code,String reason){ws.close(1000,null);}
+        });
+    }
+    void gateway(WebSocket ws,String raw){
+        if(ws!=socket)return;
+        try{JSONObject m=new JSONObject(raw);if(!m.isNull("s"))sequence=m.get("s");int op=m.optInt("op");
+            if(op==10){heartbeatMs=m.getJSONObject("d").getLong("heartbeat_interval");heartbeatAck=true;
+                heartbeat=new Runnable(){public void run(){if(socket!=ws)return;if(!heartbeatAck){scheduleReconnect(ws);return;}heartbeatAck=false;try{ws.send(new JSONObject().put("op",1).put("d",sequence).toString());}catch(Exception e){scheduleReconnect(ws);return;}ui.postDelayed(this,heartbeatMs);}};ui.postDelayed(heartbeat,heartbeatMs/2);
+                JSONObject props=new JSONObject().put("os","android").put("browser","BotChat").put("device","BotChat");
+                int intents=1|512|1024|2048|32768;
+                ws.send(new JSONObject().put("op",2).put("d",new JSONObject().put("token",token).put("intents",intents).put("properties",props).put("presence",new JSONObject().put("since",JSONObject.NULL).put("activities",new JSONArray()).put("status",status).put("afk",false))).toString());
+            }else if(op==1){ws.send(new JSONObject().put("op",1).put("d",sequence).toString());}
+            else if(op==11){heartbeatAck=true;}
+            else if(op==7||op==9){scheduleReconnect(ws);}
+            else if(op==0){String type=m.optString("t");JSONObject d=m.optJSONObject("d");if(d==null)return;
+                if(type.equals("READY")){gatewayReady=true;reconnects=0;}
+                if(screen==4&&channel.equals(d.optString("channel_id"))){if(type.equals("TYPING_START"))typingView.setText("มีคนกำลังพิมพ์...");if(type.startsWith("MESSAGE_"))loadMessages();}
+            }
+        }catch(Exception ignored){}
+    }
+    void cacheGuild(JSONObject partial){
+        if(partial==null)return;String id=partial.optString("id");if(id.isEmpty())return;
+        api("GET","/guilds/"+id,null,r->{JSONObject full=new JSONObject(r);guilds.put(id,full);saveGuildCache();});
+    }
+    void scheduleReconnect(WebSocket ws){
+        if(ws!=null&&socket!=ws)return;disconnectGateway();if(!visible||token.isEmpty())return;
+        if(reconnectTask!=null)ui.removeCallbacks(reconnectTask);long delay=Math.min(30000,3000L*(++reconnects));
+        reconnectTask=()->connectGateway();ui.postDelayed(reconnectTask,delay);
+    }
+    void disconnectGateway(){if(heartbeat!=null)ui.removeCallbacks(heartbeat);if(reconnectTask!=null)ui.removeCallbacks(reconnectTask);if(socket!=null){WebSocket old=socket;socket=null;old.close(1000,"switch account");}sequence=JSONObject.NULL;gatewayReady=false;}
+
+    void api(String method,String path,byte[] data,Done done){api(method,path,data,null,done);}
+    void api(String method,String path,byte[] data,String type,Done done){
+        RequestBody b=data==null?null:RequestBody.create(data,type==null?null:MediaType.parse(type));apiBody(method,path,b,done);
+    }
+    void apiBody(String method,String path,RequestBody body,Done done){
+        int requestGeneration=generation;
+        Request.Builder b=new Request.Builder().url(API+path).header("Authorization","Bot "+token).header("User-Agent","DiscordBot (https://github.com/KonthaiKoi/mod, 3.0)");
+        if(body!=null)b.method(method,body);else if(method.equals("GET")||method.equals("DELETE"))b.method(method,null);else b.method(method,RequestBody.create(new byte[0],null));
+        http.newCall(b.build()).enqueue(new Callback(){
+            public void onFailure(Call call,IOException e){ui.post(()->{if(requestGeneration==generation)toast("เชื่อมต่อ Discord ไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วลองอีกครั้ง");});}
+            public void onResponse(Call call,Response response)throws IOException{try(ResponseBody rb=response.body()){String content=rb==null?"":rb.string();int code=response.code();ui.post(()->{if(requestGeneration!=generation)return;try{
+                if(code==401)toast("Token ไม่ถูกต้องหรือหมดอายุ");
+                else if(code==403)toast("บอทไม่มีสิทธิ์เข้าถึงข้อมูลนี้");
+                else if(code==404)toast("ไม่พบเซิร์ฟเวอร์ ช่อง หรือข้อความ");
+                else if(code==429)toast("Discord จำกัดคำขอชั่วคราว กรุณารอสักครู่");
+                else if(code>=400)toast("Discord API Error "+code);
+                else if(done!=null)done.run(content);
+            }catch(Exception e){toast("อ่านข้อมูลจาก Discord ไม่สำเร็จ");}});}}
+        });
+    }
+    @Override public void onBackPressed(){if(screen==4)loadChannels();else if(screen==6)verifyGuild(guild);else if(screen==5)serverPicker();else if(screen==3||screen==7)accountHome();else if(screen==2)accountPicker();else super.onBackPressed();}
 }
