@@ -134,9 +134,8 @@ public class MainActivity extends Activity {
         page("ภาพรวมบัญชี",2);LinearLayout c=scrollBody();
         c.addView(heading(botName.isEmpty()?"Bot workspace":botName));
         c.addView(text("BOT ACCOUNT  •  "+botId,12,MUTED));gap(c,14);
-        LinearLayout stats=row();stats.addView(text("เซิร์ฟเวอร์ที่พบ",13,MUTED));TextView count=text("  "+guilds.size(),19,TEXT);count.setTypeface(null,Typeface.BOLD);stats.addView(count);card(c,stats);
-        c.addView(action("เปิดรายการเซิร์ฟเวอร์",()->serverPicker()));gap(c,10);
-        c.addView(subtleAction("รีเฟรชข้อมูลเซิร์ฟเวอร์",()->{guilds.clear();saveGuildCache();disconnectGateway();connectGateway();toast("กำลังเชื่อมต่อ Gateway เพื่อโหลดรายการเซิร์ฟเวอร์");}));
+        card(c,text("เลือกเซิร์ฟเวอร์ด้วย Server ID ที่คุณกรอกเอง เพื่อไม่ให้รายการเซิร์ฟเวอร์แสดงขึ้นมาโดยอัตโนมัติ",13,MUTED));
+        c.addView(action("กรอก Server ID",()->serverPicker()));gap(c,10);
         gap(c,10);c.addView(subtleAction("จัดการบัญชีบอท",()->accountPicker()));
         gap(c,10);c.addView(subtleAction("การตั้งค่าบอทและสถานะ",()->settings()));
         gap(c,18);c.addView(text("หมายเหตุ: รายการเซิร์ฟเวอร์มาจาก Gateway ของบอท ไม่ใช่รายการเซิร์ฟเวอร์ของบัญชีผู้ใช้",12,MUTED));
@@ -335,9 +334,7 @@ public class MainActivity extends Activity {
             else if(op==11){heartbeatAck=true;}
             else if(op==7||op==9){scheduleReconnect(ws);}
             else if(op==0){String type=m.optString("t");JSONObject d=m.optJSONObject("d");if(d==null)return;
-                if(type.equals("READY")){gatewayReady=true;reconnects=0;JSONArray list=d.optJSONArray("guilds");if(list!=null)for(int i=0;i<list.length();i++)cacheGuild(list.optJSONObject(i));}
-                else if(type.equals("GUILD_CREATE"))cacheGuild(d);
-                else if(type.equals("GUILD_DELETE")){guilds.remove(d.optString("id"));saveGuildCache();}
+                if(type.equals("READY")){gatewayReady=true;reconnects=0;}
                 if(screen==4&&channel.equals(d.optString("channel_id"))){if(type.equals("TYPING_START"))typingView.setText("มีคนกำลังพิมพ์...");if(type.startsWith("MESSAGE_"))loadMessages();}
             }
         }catch(Exception ignored){}
