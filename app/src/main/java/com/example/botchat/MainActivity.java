@@ -25,6 +25,7 @@ import android.provider.OpenableColumns;
 import java.security.KeyStore;
 import java.text.SimpleDateFormat;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 
@@ -36,7 +37,7 @@ public class MainActivity extends Activity {
     final OkHttpClient http=new OkHttpClient.Builder().build();
     final Handler ui=new Handler(Looper.getMainLooper());
     SharedPreferences prefs;
-    String token="", botId="", botName="", profileId="", guild="", channel="", channelName="", replyTo="", editId="", status="online";
+    String token="", botId="", botName="", profileId="", guild="", channel="", channelName="", replyTo="", editId="", status="online", language="th";
     int screen=0, generation=0, reconnects=0;
     boolean visible=false, heartbeatAck=true, gatewayReady=false;
     long heartbeatMs=0, typedAt=0;
@@ -49,7 +50,8 @@ public class MainActivity extends Activity {
     TextView typingView;
     final LinkedHashMap<String,JSONObject> guilds=new LinkedHashMap<>();
     final ArrayList<JSONObject> channels=new ArrayList<>();
-    final LinkedHashMap<String,Bitmap> avatarCache=new LinkedHashMap<String,Bitmap>(40,0.75f,true){protected boolean removeEldestEntry(Map.Entry<String,Bitmap> e){return size()>40;}};
+    final LinkedHashMap<String,Bitmap> avatarCache=new LinkedHashMap<String,Bitmap>(64,0.75f,true){protected boolean removeEldestEntry(Map.Entry<String,Bitmap> e){return size()>64;}};
+    final Set<String> avatarPending=ConcurrentHashMap.newKeySet();
 
     interface Done { void run(String body) throws Exception; }
 
@@ -60,12 +62,16 @@ public class MainActivity extends Activity {
         prefs=getSharedPreferences("botchat_v3",MODE_PRIVATE);
         profileId=prefs.getString("active_profile","");
         status=prefs.getString("status","online");
+        language=prefs.getString("language","th");
         if(!profileId.isEmpty()) loadProfile(profileId);
-        if(token.isEmpty()) accountPicker(); else { loadGuildCache(); accountHome(); }
+        if(token.isEmpty()) accountPicker(); else { loadGuildCache(); accountHome(); refreshBotProfile(); }
     }
     @Override protected void onStart(){super.onStart();visible=true;if(!token.isEmpty())connectGateway();if(screen==4)startPolling();}
     @Override protected void onStop(){super.onStop();visible=false;stopPolling();disconnectGateway();}
     int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
+    String tr(String th,String en){return "en".equals(language)?en:th;}
+    String cleanName(String value,String fallback){if(value==null)return fallback;String v=value.trim();if(v.isEmpty()||v.equalsIgnoreCase("null")||v.equalsIgnoreCase("undefined"))return fallback;return v;}
+    AlertDialog.Builder dialog(){return new AlertDialog.Builder(this,R.style.BotChatDialog);}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
     GradientDrawable shape(int color,int radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
     LinearLayout col(){LinearLayout x=new LinearLayout(this);x.setOrientation(1);return x;}
@@ -93,7 +99,7 @@ public class MainActivity extends Activity {
     JSONObject accounts(){try{return new JSONObject(prefs.getString("accounts","{}"));}catch(Exception e){return new JSONObject();}}
     void saveAccounts(JSONObject a){prefs.edit().putString("accounts",a.toString()).apply();}
     void loadProfile(String id){
-        profileId=id;try{JSONObject a=accounts().optJSONObject(id);if(a==null){token="";return;}token=unseal(a.optString("token",""));botId=a.optString("botId","");botName=a.optString("name","Bot");}catch(Exception e){token="";toast("อ่านข้อมูลบัญชีไม่ได้ กรุณาเพิ่ม Token ใหม่");}
+        profileId=id;token="";botId="";botName="";try{JSONObject a=accounts().optJSONObject(id);if(a==null)return;token=unseal(a.optString("token",""));botId=cleanName(a.optString("botId",""),"");botName=cleanName(a.optString("name",""),"");}catch(Exception e){token="";toast("อ่านข้อมูลบัญชีไม่ได้ กรุณาเพิ่ม Token ใหม่");}
     }
     void accountPicker(){
         page("บัญชีบอท",0);LinearLayout c=scrollBody();
@@ -111,7 +117,7 @@ public class MainActivity extends Activity {
         c.addView(text("วาง Token ของบอทที่คุณเป็นเจ้าของหรือได้รับอนุญาตให้จัดการ",14,MUTED));gap(c,14);
         EditText t=field("Bot Token",true);c.addView(t);gap(c,12);
         c.addView(action("ตรวจสอบ Token",()->{String value=t.getText().toString().trim();if(value.isEmpty()){toast("กรุณากรอก Token");return;}token=value;
-            api("GET","/users/@me",null,r->{JSONObject me=new JSONObject(r);botId=me.optString("id");botName=me.optString("username","Discord Bot");profileId=UUID.randomUUID().toString();
+            api("GET","/users/@me",null,r->{JSONObject me=new JSONObject(r);botId=cleanName(me.optString("id",""),"");botName=cleanName(me.optString("global_name",""),cleanName(me.optString("username",""),"Discord Bot"));profileId=UUID.randomUUID().toString();
                 JSONObject item=new JSONObject().put("name",botName).put("botId",botId).put("token",seal(token));JSONObject all=accounts();all.put(profileId,item);saveAccounts(all);prefs.edit().putString("active_profile",profileId).apply();guilds.clear();saveGuildCache();toast("เชื่อมต่อ "+botName+" สำเร็จ");accountHome();connectGateway();
             });
         }));
@@ -130,10 +136,11 @@ public class MainActivity extends Activity {
     String guildPref(){return "guild_cache_"+profileId;}
     void loadGuildCache(){guilds.clear();try{JSONArray a=new JSONArray(prefs.getString(guildPref(),"[]"));for(int i=0;i<a.length();i++){JSONObject g=a.getJSONObject(i);guilds.put(g.optString("id"),g);}}catch(Exception ignored){}}
     void saveGuildCache(){JSONArray a=new JSONArray();for(JSONObject g:guilds.values())a.put(g);prefs.edit().putString(guildPref(),a.toString()).apply();}
+    void refreshBotProfile(){if(token.isEmpty())return;api("GET","/users/@me",null,r->{JSONObject me=new JSONObject(r);String freshId=cleanName(me.optString("id",""),botId);String freshName=cleanName(me.optString("global_name",""),cleanName(me.optString("username",""),botName));if(!freshId.isEmpty())botId=freshId;if(!freshName.isEmpty())botName=freshName;try{JSONObject all=accounts(),item=all.optJSONObject(profileId);if(item!=null){item.put("botId",botId).put("name",botName);saveAccounts(all);}}catch(Exception ignored){}if(screen==2)accountHome();});}
     void accountHome(){
-        page("ภาพรวมบัญชี",2);LinearLayout c=scrollBody();
-        c.addView(heading(botName.isEmpty()?"Bot workspace":botName));
-        c.addView(text("BOT ACCOUNT  •  "+botId,12,MUTED));gap(c,14);
+        page(tr("ภาพรวมบัญชี","Account overview"),2);LinearLayout c=scrollBody();
+        c.addView(heading(cleanName(botName,tr("พื้นที่ทำงานบอท","Bot workspace"))));
+        c.addView(text("BOT ACCOUNT  •  "+cleanName(botId,"—"),12,MUTED));gap(c,14);
         card(c,text("เลือกเซิร์ฟเวอร์ด้วย Server ID ที่คุณกรอกเอง เพื่อไม่ให้รายการเซิร์ฟเวอร์แสดงขึ้นมาโดยอัตโนมัติ",13,MUTED));
         c.addView(action("กรอก Server ID",()->serverPicker()));gap(c,10);
         gap(c,10);c.addView(subtleAction("จัดการบัญชีบอท",()->accountPicker()));
@@ -155,9 +162,9 @@ public class MainActivity extends Activity {
     }
     void confirmGuild(JSONObject item){
         EditText id=field("ยืนยัน Server ID",false);id.setText(item.optString("id"));
-        new AlertDialog.Builder(this).setTitle(item.optString("name")).setMessage("กรอกหรือยืนยัน ID ของเซิร์ฟเวอร์ก่อนเข้า").setView(id).setNegativeButton("ยกเลิก",null).setPositiveButton("เข้าเซิร์ฟเวอร์",(d,w)->verifyGuild(id.getText().toString().trim())).show();
+        dialog().setTitle(item.optString("name")).setMessage("กรอกหรือยืนยัน ID ของเซิร์ฟเวอร์ก่อนเข้า").setView(id).setNegativeButton("ยกเลิก",null).setPositiveButton("เข้าเซิร์ฟเวอร์",(d,w)->verifyGuild(id.getText().toString().trim())).show();
     }
-    void manualGuild(){EditText e=field("Server ID",false);new AlertDialog.Builder(this).setTitle("เพิ่มเซิร์ฟเวอร์ด้วย ID").setView(e).setNegativeButton("ยกเลิก",null).setPositiveButton("ตรวจสอบ",(d,w)->verifyGuild(e.getText().toString().trim())).show();}
+    void manualGuild(){EditText e=field("Server ID",false);dialog().setTitle("เพิ่มเซิร์ฟเวอร์ด้วย ID").setView(e).setNegativeButton("ยกเลิก",null).setPositiveButton("ตรวจสอบ",(d,w)->verifyGuild(e.getText().toString().trim())).show();}
     void verifyGuild(String id){if(!id.matches("[0-9]{17,20}")){toast("รูปแบบ Server ID ไม่ถูกต้อง");return;}guild=id;api("GET","/guilds/"+id,null,r->{JSONObject g=new JSONObject(r);guild=g.optString("id");toast("เข้าเซิร์ฟเวอร์ "+g.optString("name")+" สำเร็จ");serverHome(g);});}
     void serverHome(JSONObject g){
         guild=g.optString("id");page("เซิร์ฟเวอร์",5);LinearLayout c=scrollBody();c.addView(heading(g.optString("name","Discord Server")));
@@ -242,7 +249,7 @@ public class MainActivity extends Activity {
         });
     }
     void renderMessage(JSONObject m)throws Exception{
-        JSONObject author=m.getJSONObject("author");String id=m.optString("id"),uid=author.optString("id"),name=author.optString("global_name",author.optString("username","Unknown")),raw=m.optString("content");
+        JSONObject author=m.optJSONObject("author");if(author==null)author=new JSONObject();String id=m.optString("id"),uid=author.optString("id",""),name=cleanName(author.optString("global_name",""),cleanName(author.optString("username",""),tr("ผู้ใช้ไม่ทราบชื่อ","Unknown user"))),raw=m.optString("content","");
         LinearLayout card=col();card.setPadding(dp(10),dp(9),dp(10),dp(9));card.setBackground(shape(PANEL,12));
         LinearLayout head=row();
         FrameLayout avatarFrame=new FrameLayout(this);
@@ -280,11 +287,11 @@ public class MainActivity extends Activity {
         reactions.addView(reactionRow);sheet.addView(reactions);gap(sheet,12);
         String path="/channels/"+channel+"/messages/"+id;
         addMenuAction(sheet,"↩   ตอบกลับ","เขียนข้อความโดยอ้างอิงข้อความนี้",()->{replyTo=id;editId=null;composer.setHint("ตอบกลับ "+author);composer.requestFocus();dialog.dismiss();},false);
-        addMenuAction(sheet,"＋   เพิ่ม Reaction","เลือก Emoji เพิ่มเติม",()->{dialog.dismiss();EditText e=field("Emoji หรือ Custom Emoji",false);new AlertDialog.Builder(this).setTitle("เพิ่ม Reaction").setView(e).setNegativeButton("ยกเลิก",null).setPositiveButton("เพิ่ม",(x,y)->{if(!e.getText().toString().trim().isEmpty())react(id,e.getText().toString().trim());}).show();},false);
+        addMenuAction(sheet,"＋   เพิ่ม Reaction","เลือก Emoji เพิ่มเติม",()->{dialog.dismiss();EditText e=field("Emoji หรือ Custom Emoji",false);dialog().setTitle("เพิ่ม Reaction").setView(e).setNegativeButton("ยกเลิก",null).setPositiveButton("เพิ่ม",(x,y)->{if(!e.getText().toString().trim().isEmpty())react(id,e.getText().toString().trim());}).show();},false);
         addMenuAction(sheet,"▣   คัดลอกข้อความ","คัดลอกเนื้อหาไปยังคลิปบอร์ด",()->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("message",raw));toast("คัดลอกแล้ว");dialog.dismiss();},false);
         if(mine){
             addMenuAction(sheet,"✎   แก้ไขข้อความ","แก้ไขข้อความที่บอทส่ง",()->{editId=id;replyTo=null;composer.setText(raw);composer.setHint("แก้ไขข้อความ");composer.requestFocus();dialog.dismiss();},false);
-            addMenuAction(sheet,"⌫   ลบข้อความ","ลบข้อความนี้ออกจากช่อง",()->{dialog.dismiss();new AlertDialog.Builder(this).setMessage("ยืนยันลบข้อความนี้?").setNegativeButton("ยกเลิก",null).setPositiveButton("ลบ",(x,y)->api("DELETE",path,null,r->loadMessages())).show();},true);
+            addMenuAction(sheet,"⌫   ลบข้อความ","ลบข้อความนี้ออกจากช่อง",()->{dialog.dismiss();dialog().setMessage("ยืนยันลบข้อความนี้?").setNegativeButton("ยกเลิก",null).setPositiveButton("ลบ",(x,y)->api("DELETE",path,null,r->loadMessages())).show();},true);
         }
         addMenuAction(sheet,"⚑   ข้อมูลข้อความ","คัดลอก Message ID",()->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("message_id",id));toast("คัดลอก Message ID แล้ว");dialog.dismiss();},false);
         dialog.setContentView(sheet);
@@ -305,30 +312,33 @@ public class MainActivity extends Activity {
     }
     void loadImage(String url,ImageView view){
         Bitmap cached=avatarCache.get(url);if(cached!=null){view.setImageBitmap(cached);return;}
+        if(!avatarPending.add(url))return;
         Request request=new Request.Builder().url(url).build();
         http.newCall(request).enqueue(new Callback(){
-            public void onFailure(Call call,IOException e){}
+            public void onFailure(Call call,IOException e){avatarPending.remove(url);}
             public void onResponse(Call call,Response response)throws IOException{
                 try(ResponseBody body=response.body()){
                     if(!response.isSuccessful()||body==null)return;
                     byte[] bytes=body.bytes();Bitmap bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
                     if(bitmap!=null)ui.post(()->{avatarCache.put(url,bitmap);view.setImageBitmap(bitmap);});
-                }
+                }finally{avatarPending.remove(url);}
             }
         });
     }
     void react(String id,String emoji){api("PUT","/channels/"+channel+"/messages/"+id+"/reactions/"+Uri.encode(emoji)+"/@me",new byte[0],null,r->loadMessages());}
 
     void settings(){
-        page("การตั้งค่า",7);LinearLayout c=scrollBody();c.addView(heading("Bot settings"));
-        c.addView(text("สถานะปัจจุบัน: "+status,14,MUTED));gap(c,10);c.addView(action("เปลี่ยนสถานะบอท",()->chooseStatus()));gap(c,10);
+        page(tr("การตั้งค่า","Settings"),7);LinearLayout c=scrollBody();c.addView(heading(tr("การตั้งค่าทั่วไป","General settings")));
+        c.addView(text(tr("ภาษาแอป: "+("en".equals(language)?"English":"ไทย"),"App language: "+("en".equals(language)?"English":"Thai")),14,MUTED));gap(c,8);c.addView(action(tr("เปลี่ยนภาษา","Change language"),()->chooseLanguage()));gap(c,10);
+        c.addView(text(tr("สถานะบอทปัจจุบัน: ","Current bot status: ")+status,14,MUTED));gap(c,10);c.addView(action(tr("เปลี่ยนสถานะบอท","Change bot status"),()->chooseStatus()));gap(c,10);
         c.addView(subtleAction("สลับบัญชีบอท",()->{disconnectGateway();accountPicker();}));
-        gap(c,10);c.addView(subtleAction("ออกจากบัญชีนี้",()->new AlertDialog.Builder(this).setMessage("นำบัญชีนี้ออกจากเครื่อง?").setNegativeButton("ยกเลิก",null).setPositiveButton("นำออก",(d,w)->{JSONObject a=accounts();a.remove(profileId);saveAccounts(a);disconnectGateway();token="";botId="";botName="";profileId="";prefs.edit().remove("active_profile").apply();accountPicker();}).show()));
+        gap(c,10);c.addView(subtleAction("ออกจากบัญชีนี้",()->dialog().setMessage("นำบัญชีนี้ออกจากเครื่อง?").setNegativeButton("ยกเลิก",null).setPositiveButton("นำออก",(d,w)->{JSONObject a=accounts();a.remove(profileId);saveAccounts(a);disconnectGateway();token="";botId="";botName="";profileId="";prefs.edit().remove("active_profile").apply();accountPicker();}).show()));
         gap(c,18);c.addView(text("Token ถูกเข้ารหัสด้วย Android Keystore ในเครื่องนี้ แต่การเข้ารหัสไม่ได้ทำให้ Token ปลอดภัยหากอุปกรณ์ถูกเข้าถึงโดยผู้อื่น",12,MUTED));
     }
-    void chooseStatus(){String[] values={"online","idle","dnd","invisible"};new AlertDialog.Builder(this).setTitle("สถานะบอท").setItems(values,(d,i)->{status=values[i];prefs.edit().putString("status",status).apply();sendPresence();settings();}).show();}
+    void chooseLanguage(){String[] values={"ไทย (Thai)","English"};dialog().setTitle(tr("เลือกภาษา","Choose language")).setSingleChoiceItems(values,"en".equals(language)?1:0,(d,i)->{language=i==1?"en":"th";prefs.edit().putString("language",language).apply();d.dismiss();settings();}).setNegativeButton(tr("ยกเลิก","Cancel"),null).show();}
+    void chooseStatus(){String[] values={"online","idle","dnd","invisible"};dialog().setTitle(tr("สถานะบอท","Bot status")).setItems(values,(d,i)->{status=values[i];prefs.edit().putString("status",status).apply();sendPresence();settings();}).show();}
     void sendPresence(){try{if(socket!=null)socket.send(new JSONObject().put("op",3).put("d",new JSONObject().put("since",JSONObject.NULL).put("activities",new JSONArray()).put("status",status).put("afk",false)).toString());}catch(Exception ignored){}}
-    void globalMenu(){String[] a={"ภาพรวมบัญชี","เซิร์ฟเวอร์","ช่องข้อความ","ตั้งค่า","บัญชีบอท"};new AlertDialog.Builder(this).setItems(a,(d,i)->{if(i==0)accountHome();else if(i==1)serverPicker();else if(i==2)loadChannels();else if(i==3)settings();else accountPicker();}).show();}
+    void globalMenu(){String[] a={tr("ภาพรวมบัญชี","Account overview"),tr("เซิร์ฟเวอร์","Servers"),tr("ช่องข้อความ","Channels"),tr("ตั้งค่า","Settings"),tr("บัญชีบอท","Bot accounts")};dialog().setItems(a,(d,i)->{if(i==0)accountHome();else if(i==1)serverPicker();else if(i==2)loadChannels();else if(i==3)settings();else accountPicker();}).show();}
 
     void connectGateway(){
         if(socket!=null||!visible||token.isEmpty())return;gatewayReady=false;
