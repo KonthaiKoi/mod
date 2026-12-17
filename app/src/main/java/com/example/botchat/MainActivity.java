@@ -104,7 +104,8 @@ public class MainActivity extends Activity {
             c.addView(button("ออกจากระบบและลบ Token",()->logout()));
         });
     }
-    void logout(){new AlertDialog.Builder(this).setMessage("ลบ Token ที่บันทึกไว้?").setPositiveButton("ลบ",(d,w)->{prefs.edit().clear().apply();token="";guild="";login();}).setNegativeButton("ยกเลิก",null).show();}\n    void chooseStatus(){
+    void logout(){new AlertDialog.Builder(this).setMessage("ลบ Token ที่บันทึกไว้?").setPositiveButton("ลบ",(d,w)->{prefs.edit().clear().apply();token="";guild="";login();}).setNegativeButton("ยกเลิก",null).show();}
+    void chooseStatus(){
         String[] a={"online","idle","dnd","invisible"};
         new AlertDialog.Builder(this).setTitle("สถานะบอท").setItems(a,(d,i)->{status=a[i];prefs.edit().putString("status",status).apply();try{if(socket!=null)socket.send(new JSONObject().put("op",3).put("d",new JSONObject().put("since",JSONObject.NULL).put("activities",new JSONArray()).put("status",status).put("afk",false)).toString());}catch(Exception ignored){}loadServer();}).show();
     }
@@ -203,7 +204,8 @@ public class MainActivity extends Activity {
     void retry(WebSocket ws){if(socket!=ws)return;disconnect();if(visible)ui.postDelayed(this::connect,6000);}
     void disconnect(){if(heartbeat!=null)ui.removeCallbacks(heartbeat);if(socket!=null){WebSocket old=socket;socket=null;old.close(1000,null);}sequence=JSONObject.NULL;}
 
-    void api(String method,String path,byte[] data,Done done){api(method,path,data,null,done);}\n    void api(String method,String path,byte[] data,String type,Done done){
+    void api(String method,String path,byte[] data,Done done){api(method,path,data,null,done);}
+    void api(String method,String path,byte[] data,String type,Done done){
         RequestBody body=data==null?null:RequestBody.create(data,type==null?null:MediaType.parse(type));
         apiBody(method,path,body,done);
     }
