@@ -184,7 +184,8 @@ public class MainActivity extends Activity {
         socket=http.newWebSocket(new Request.Builder().url("wss://gateway.discord.gg/?v=10&encoding=json").build(),new WebSocketListener(){
             @Override public void onMessage(WebSocket ws,String s){ui.post(()->gateway(ws,s));}
             @Override public void onFailure(WebSocket ws,Throwable t,Response r){ui.post(()->retry(ws));}
-            @Override public void onClosing(WebSocket ws,int code,String reason){if(code==4014)ui.post(()->toast("Gateway ปฏิเสธ Intent: ตรวจ Message Content Intent ใน Discord Developer Portal"));ws.close(1000,null);}\n            @Override public void onClosed(WebSocket ws,int code,String reason){ui.post(()->{if(socket==ws)socket=null;});}
+            @Override public void onClosing(WebSocket ws,int code,String reason){if(code==4014)ui.post(()->toast("Gateway ปฏิเสธ Intent: ตรวจ Message Content Intent ใน Discord Developer Portal"));ws.close(1000,null);}
+            @Override public void onClosed(WebSocket ws,int code,String reason){ui.post(()->{if(socket==ws)socket=null;});}
         });
     }
     void gateway(WebSocket ws,String raw){
