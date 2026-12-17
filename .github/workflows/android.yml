@@ -1,7 +1,7 @@
-name: Build BotChat APK
+name: Build BotChat APK (v3 preview)
 on:
   push:
-    branches: [ main ]
+    branches: [ main, botchat-v2-preview, botchat-v3-redesign ]
   workflow_dispatch:
 permissions:
   contents: read
