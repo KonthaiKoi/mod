@@ -1,22 +1,30 @@
-# BotChat
+# BotChat 3.0 Preview
 
-Android app for basic Discord bot chat: list text channels in a server, read recent messages, send messages, reply, add quick reactions, and attach images.
+An Android workspace for managing Discord bot accounts and using their permitted server text channels. This is an independent client built on the official Discord API; it is not an official Discord app and does not log in as a human user.
 
-## Download the APK
-GitHub Actions builds a debug APK on every push to `main` and when manually dispatched. Open **Actions → Build BotChat APK → latest successful run → Artifacts → BotChat-debug-apk** and download `app-debug.apk`.
+## What's new in v3
+- Multiple saved bot-account profiles, with Bot Tokens encrypted locally using Android Keystore (AES-GCM).
+- Bot account verification through Discord's `GET /users/@me`.
+- Server discovery from Gateway guild events, with a manual Server ID fallback and an explicit ID confirmation step.
+- Server overview and ordered text, announcement, and forum channel listing.
+- Redesigned dark interface with account workspace, server cards, channel list, message cards, timestamps, attachment links, and embed text.
+- Message actions: reply, copy, add reactions, edit or delete the bot's own messages.
+- Image/file attachment, typing indicator, presence selection, message refresh and polling.
+- Gateway heartbeat acknowledgement handling and reconnect backoff.
 
-## Setup
-1. Invite your bot to the target server.
-2. Give it only the permissions it needs: View Channels, Read Message History, Send Messages, Attach Files, and Add Reactions.
-3. Enable **Message Content Intent** in Discord Developer Portal if message text should be readable.
-4. Install the APK and enter the bot token and server ID.
+## Important Discord API boundaries
+- The app uses a **Bot Token**, not a user token. It cannot sign in as a normal Discord user or access user-only features.
+- Server discovery depends on Gateway READY / GUILD_CREATE events and the bot's membership. A server may not appear immediately; manual Server ID entry is available.
+- The bot can only view channels and messages allowed by its server/channel permissions.
+- Message content may require the privileged Message Content Intent to be enabled and, for some applications, approved by Discord.
+- Voice channels, calls, user DMs, member moderation, slash-command management, and other unavailable bot-client features are intentionally not represented as working controls.
+- This preview is not a complete recreation of Discord. It uses familiar chat interaction patterns while keeping Discord branding and account boundaries clear.
 
-## Discord API limitations
-- Bot tokens cannot use the OAuth2 user endpoint `GET /users/@me/guilds` to enumerate a user's servers. The app asks for a server ID directly and verifies it with `GET /guilds/{guild.id}`.
-- Message text may be unavailable unless Message Content Intent is enabled (and approved where Discord requires it).
-- The bot sees only channels it has permission to access.
+## Build
+GitHub Actions builds a debug APK on pushes to the development branches or via workflow dispatch:
+**Actions → Build BotChat APK → latest successful run → Artifacts → BotChat-debug-apk**.
 
-## Security
-The token is stored in the app's private local preferences. It is not included in source code or GitHub Actions. Anyone with control of the device/app may be able to access it. Reset the token in Discord Developer Portal if exposed.
+## Safety and token handling
+Use only bot tokens you own or are authorized to manage. Never send a token in chat or commit it to source control. The app encrypts stored tokens using Android Keystore, but no local storage method can protect a token if the device itself is compromised. Revoke and regenerate any exposed token in the Discord Developer Portal.
 
-This workflow creates an unsigned debug APK for personal testing, not a Play Store release.
+The APK produced by this workflow is an unsigned debug build for testing, not a Play Store release. The build passing confirms compilation only; test on a real device and a test server before relying on live Discord operations.
