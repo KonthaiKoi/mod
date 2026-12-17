@@ -156,10 +156,8 @@ public class MainActivity extends Activity {
     }
     void renderMessage(JSONObject m)throws Exception{
         JSONObject author=m.getJSONObject("author");String id=m.getString("id"),uid=author.getString("id"),name=author.optString("global_name",author.optString("username")),raw=m.optString("content");
-        String stamp=m.optString("timestamp");StringBuilder sb=new StringBuilder(name+"  •  "+stamp+"
-"+raw);
-        JSONArray files=m.optJSONArray("attachments");for(int i=0;files!=null&&i<files.length();i++){JSONObject f=files.getJSONObject(i);sb.append("
-").append(f.optString("url"));}
+        String stamp=m.optString("timestamp");StringBuilder sb=new StringBuilder(name+"  •  "+stamp+"\\n"+raw);
+        JSONArray files=m.optJSONArray("attachments");for(int i=0;files!=null&&i<files.length();i++){JSONObject f=files.getJSONObject(i);sb.append("\\n").append(f.optString("url"));}
         JSONArray reactions=m.optJSONArray("reactions");for(int i=0;reactions!=null&&i<reactions.length();i++){JSONObject x=reactions.getJSONObject(i);sb.append("   ").append(x.getJSONObject("emoji").optString("name")).append(" ").append(x.optInt("count"));}
         if(!m.isNull("edited_timestamp"))sb.append("  (แก้ไขแล้ว)");
         TextView t=label(sb.toString(),14,FG);t.setAutoLinkMask(Linkify.WEB_URLS);t.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
