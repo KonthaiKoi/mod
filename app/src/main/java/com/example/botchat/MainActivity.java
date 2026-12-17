@@ -24,7 +24,7 @@ public class MainActivity extends Activity {
     final OkHttpClient http=new OkHttpClient();
     final Handler ui=new Handler(Looper.getMainLooper());
     SharedPreferences prefs;
-    String token="", guild="", channel="", replyTo="", editId="", lastSeen="", status="online";
+    String token="", guild="", channel="", replyTo="", editId="", lastSeen="", status="online", botId="";
     int screen=0, generation=0;
     boolean visible=false, heartbeatAck=true;
     long heartbeatMs=0, typedAt=0;
@@ -40,7 +40,7 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         prefs=getSharedPreferences("botchat_v2",MODE_PRIVATE);
-        status=prefs.getString("status","online");
+        status=prefs.getString("status","online");botId=prefs.getString("botId","");
         try { token=unseal(prefs.getString("token","")); } catch(Exception e) { prefs.edit().remove("token").apply(); }
         guild=prefs.getString("guild","");
         if(token.isEmpty() || guild.isEmpty()) login(); else loadServer();
@@ -86,7 +86,7 @@ public class MainActivity extends Activity {
             if(nt.isEmpty()||ng.isEmpty()){toast("กรอก Bot Token และ Server ID ให้ครบ");return;}
             token=nt;guild=ng;
             api("GET","/users/@me",null,r->{
-                try{JSONObject me=new JSONObject(r);prefs.edit().putString("token",seal(token)).putString("guild",guild).apply();toast("เชื่อมต่อบอท "+me.optString("username")+" สำเร็จ");loadServer();}
+                try{JSONObject me=new JSONObject(r);botId=me.optString("id");prefs.edit().putString("token",seal(token)).putString("guild",guild).putString("botId",botId).apply();toast("เชื่อมต่อบอท "+me.optString("username")+" สำเร็จ");loadServer();}
                 catch(Exception e){toast("บันทึก Token ไม่สำเร็จ");}
             });
         }));
@@ -165,7 +165,7 @@ public class MainActivity extends Activity {
         TextView t=label(sb.toString(),14,FG);t.setAutoLinkMask(Linkify.WEB_URLS);t.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
         boolean mine=uid.equals(getBotId());t.setOnLongClickListener(v->{messageMenu(id,name,raw,mine);return true;});messages.addView(t);
     }
-    String getBotId(){try{return new JSONObject(prefs.getString("me","{}")).optString("id");}catch(Exception e){return "";}}
+    String getBotId(){return botId;}
     void messageMenu(String id,String author,String raw,boolean mine){
         ArrayList<String> opts=new ArrayList<>(Arrays.asList("ตอบกลับ","คัดลอก","👍","❤️","😂","อีโมจิอื่น"));
         if(mine){opts.add("แก้ไข");opts.add("ลบ");}
@@ -186,7 +186,7 @@ public class MainActivity extends Activity {
         socket=http.newWebSocket(new Request.Builder().url("wss://gateway.discord.gg/?v=10&encoding=json").build(),new WebSocketListener(){
             @Override public void onMessage(WebSocket ws,String s){ui.post(()->gateway(ws,s));}
             @Override public void onFailure(WebSocket ws,Throwable t,Response r){ui.post(()->retry(ws));}
-            @Override public void onClosed(WebSocket ws,int code,String reason){ui.post(()->{if(socket==ws)socket=null;});}
+            @Override public void onClosing(WebSocket ws,int code,String reason){if(code==4014)ui.post(()->toast("Gateway ปฏิเสธ Intent: ตรวจ Message Content Intent ใน Discord Developer Portal"));ws.close(1000,null);}\n            @Override public void onClosed(WebSocket ws,int code,String reason){ui.post(()->{if(socket==ws)socket=null;});}
         });
     }
     void gateway(WebSocket ws,String raw){
