@@ -165,9 +165,9 @@ public class MainActivity extends Activity {
         dialog().setTitle(item.optString("name")).setMessage("กรอกหรือยืนยัน ID ของเซิร์ฟเวอร์ก่อนเข้า").setView(id).setNegativeButton("ยกเลิก",null).setPositiveButton("เข้าเซิร์ฟเวอร์",(d,w)->verifyGuild(id.getText().toString().trim())).show();
     }
     void manualGuild(){EditText e=field("Server ID",false);dialog().setTitle("เพิ่มเซิร์ฟเวอร์ด้วย ID").setView(e).setNegativeButton("ยกเลิก",null).setPositiveButton("ตรวจสอบ",(d,w)->verifyGuild(e.getText().toString().trim())).show();}
-    void verifyGuild(String id){if(!id.matches("[0-9]{17,20}")){toast("รูปแบบ Server ID ไม่ถูกต้อง");return;}guild=id;api("GET","/guilds/"+id,null,r->{JSONObject g=new JSONObject(r);guild=g.optString("id");toast("เข้าเซิร์ฟเวอร์ "+g.optString("name")+" สำเร็จ");serverHome(g);});}
+    void verifyGuild(String id){if(!id.matches("[0-9]{17,20}")){toast("รูปแบบ Server ID ไม่ถูกต้อง");return;}guild=id;api("GET","/guilds/"+id,null,r->{JSONObject g=new JSONObject(r);guild=g.optString("id");toast("เข้าเซิร์ฟเวอร์ "+cleanName(g.optString("name",""),"Discord Server")+" สำเร็จ");serverHome(g);});}
     void serverHome(JSONObject g){
-        guild=g.optString("id");page("เซิร์ฟเวอร์",5);LinearLayout c=scrollBody();c.addView(heading(g.optString("name","Discord Server")));
+        guild=g.optString("id");page("เซิร์ฟเวอร์",5);LinearLayout c=scrollBody();c.addView(heading(cleanName(g.optString("name",""),"Discord Server")));
         c.addView(text("SERVER ID  •  "+guild,12,MUTED));gap(c,12);
         c.addView(action("ดูช่องข้อความทั้งหมด",()->loadChannels()));gap(c,10);
         c.addView(subtleAction("กลับรายการเซิร์ฟเวอร์",()->serverPicker()));
@@ -306,7 +306,7 @@ public class MainActivity extends Activity {
     }
     void loadAvatar(String userId,String hash,ImageView view){
         if(userId==null||userId.isEmpty())return;
-        if(hash==null||hash.isEmpty()){loadImage("https://cdn.discordapp.com/embed/avatars/0.png",view);return;}
+        if(hash==null||hash.isEmpty()){int index=0;try{index=(int)(Long.parseUnsignedLong(userId)%6);}catch(Exception ignored){}loadImage("https://cdn.discordapp.com/embed/avatars/"+index+".png",view);return;}
         String ext=hash.startsWith("a_")?"gif":"png";
         loadImage("https://cdn.discordapp.com/avatars/"+userId+"/"+hash+"."+ext+"?size=96",view);
     }
