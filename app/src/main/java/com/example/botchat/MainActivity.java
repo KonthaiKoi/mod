@@ -3,6 +3,8 @@ package com.example.botchat;
 import android.app.*;
 import android.content.*;
 import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -12,11 +14,14 @@ import android.text.*;
 import android.text.method.LinkMovementMethod;
 import android.text.util.Linkify;
 import android.view.*;
+import android.view.Window;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import okhttp3.*;
 import org.json.*;
 import java.io.*;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
 import java.security.KeyStore;
 import java.text.SimpleDateFormat;
 import java.util.*;
@@ -44,6 +49,7 @@ public class MainActivity extends Activity {
     TextView typingView;
     final LinkedHashMap<String,JSONObject> guilds=new LinkedHashMap<>();
     final ArrayList<JSONObject> channels=new ArrayList<>();
+    final LinkedHashMap<String,Bitmap> avatarCache=new LinkedHashMap<String,Bitmap>(40,0.75f,true){protected boolean removeEldestEntry(Map.Entry<String,Bitmap> e){return size()>40;}};
 
     interface Done { void run(String body) throws Exception; }
 
@@ -73,7 +79,7 @@ public class MainActivity extends Activity {
         generation++;screen=number;stopPolling();
         root=col();root.setBackgroundColor(BG);
         LinearLayout top=row();top.setPadding(dp(18),dp(12),dp(18),dp(12));top.setBackgroundColor(PANEL);
-        TextView brand=text("BOTCHAT",12,ACCENT);brand.setTypeface(null,Typeface.BOLD);top.addView(brand);
+        TextView brand=text("BOTCHAT STUDIO",12,ACCENT);brand.setTypeface(null,Typeface.BOLD);top.addView(brand);
         TextView titleView=text("  /  "+title,17,TEXT);titleView.setTypeface(null,Typeface.BOLD);top.addView(titleView,new LinearLayout.LayoutParams(0,-2,1));
         TextView more=text("⋯",27,TEXT);more.setGravity(Gravity.CENTER);more.setOnClickListener(v->globalMenu());top.addView(more,new LinearLayout.LayoutParams(dp(40),dp(40)));
         root.addView(top);body=col();body.setPadding(dp(16),dp(14),dp(16),dp(16));root.addView(body,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
@@ -136,14 +142,17 @@ public class MainActivity extends Activity {
         gap(c,18);c.addView(text("หมายเหตุ: รายการเซิร์ฟเวอร์มาจาก Gateway ของบอท ไม่ใช่รายการเซิร์ฟเวอร์ของบัญชีผู้ใช้",12,MUTED));
     }
     void serverPicker(){
-        page("เลือกเซิร์ฟเวอร์",3);LinearLayout c=scrollBody();c.addView(heading("Your bot servers"));
-        c.addView(text("เลือกเซิร์ฟเวอร์ที่บอทเข้าร่วมแล้ว จากนั้นยืนยัน Server ID ก่อนเปิดใช้งาน",13,MUTED));gap(c,12);
-        if(guilds.isEmpty()){card(c,text("ยังไม่พบเซิร์ฟเวอร์ — รอ Gateway ส่งข้อมูล หรือใช้ปุ่มกรอก Server ID",14,MUTED));}
-        for(JSONObject g:new ArrayList<>(guilds.values())){String id=g.optString("id");LinearLayout r=row();TextView icon=text(g.optString("name","?").substring(0,1).toUpperCase(),18,Color.WHITE);icon.setGravity(Gravity.CENTER);icon.setBackground(shape(ACCENT,12));r.addView(icon,new LinearLayout.LayoutParams(dp(42),dp(42)));
-            LinearLayout info=col();TextView n=text(g.optString("name","Unknown server"),15,TEXT);n.setTypeface(null,Typeface.BOLD);info.addView(n);info.addView(text("ID  "+id,11,MUTED));LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(0,-2,1);ip.leftMargin=dp(12);r.addView(info,ip);r.addView(subtleAction("เลือก",()->confirmGuild(g)));card(c,r);
-        }
-        gap(c,10);c.addView(action("กรอก Server ID เอง",()->manualGuild()));
-        gap(c,8);c.addView(subtleAction("กลับภาพรวม",()->accountHome()));
+        page("เชื่อมต่อเซิร์ฟเวอร์",3);
+        LinearLayout c=scrollBody();
+        c.addView(heading("Enter Server ID"));
+        c.addView(text("กรอก Server ID ด้วยตัวเองทุกครั้ง ระบบจะไม่แสดงรายชื่อเซิร์ฟเวอร์ขึ้นมาอัตโนมัติ",14,MUTED));
+        gap(c,16);
+        EditText id=field("กรอก Server ID เช่น 123456789012345678",false);
+        id.setSingleLine(true); id.setInputType(2); c.addView(id);
+        gap(c,12);
+        c.addView(action("ตรวจสอบและเข้าเซิร์ฟเวอร์",()->verifyGuild(id.getText().toString().trim())));
+        gap(c,10); c.addView(subtleAction("กลับภาพรวมบัญชี",()->accountHome()));
+        gap(c,18); c.addView(text("หมายเหตุ: บอทต้องอยู่ในเซิร์ฟเวอร์นั้น และต้องมีสิทธิ์อ่านข้อมูลที่ต้องการใช้งาน",12,MUTED));
     }
     void confirmGuild(JSONObject item){
         EditText id=field("ยืนยัน Server ID",false);id.setText(item.optString("id"));
@@ -173,7 +182,7 @@ public class MainActivity extends Activity {
         messageScroll=new ScrollView(this);messageScroll.setFillViewport(false);messages=col();messages.setPadding(dp(4),dp(10),dp(4),dp(10));messageScroll.addView(messages);body.addView(messageScroll,new LinearLayout.LayoutParams(-1,0,1));
         typingView=text("",12,MUTED);body.addView(typingView);
         LinearLayout bar=row();bar.setPadding(dp(4),dp(6),dp(4),dp(4));bar.setBackground(shape(PANEL,14));
-        TextView attach=subtleAction("+",()->pickImage());bar.addView(attach);
+        TextView attach=subtleAction("＋",()->pickFile());bar.addView(attach);
         composer=field("ส่งข้อความใน #"+name,false);composer.setSingleLine(false);composer.setMinLines(1);composer.setMaxLines(4);bar.addView(composer,new LinearLayout.LayoutParams(0,-2,1));
         TextView send=action("➤",()->sendMessage());bar.addView(send);body.addView(bar);
         composer.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int before,int count){}public void afterTextChanged(Editable e){if(e.length()>0&&System.currentTimeMillis()-typedAt>5000){typedAt=System.currentTimeMillis();api("POST","/channels/"+channel+"/typing",new byte[0],null,r->{});}}});
@@ -187,12 +196,27 @@ public class MainActivity extends Activity {
         }catch(Exception e){toast("สร้างข้อความไม่สำเร็จ");}
     }
     void hideKeyboard(){try{((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(composer.getWindowToken(),0);}catch(Exception ignored){}}
-    void pickImage(){Intent i=new Intent(Intent.ACTION_GET_CONTENT);i.setType("image/*");startActivityForResult(i,71);}
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request!=71||result!=RESULT_OK||data==null)return;
-        try(InputStream in=getContentResolver().openInputStream(data.getData())){String mime=getContentResolver().getType(data.getData());if(mime==null)mime="image/jpeg";ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[8192];for(int n;(n=in.read(b))>0;)out.write(b,0,n);
-            RequestBody file=RequestBody.create(out.toByteArray(),MediaType.parse(mime));MultipartBody body=new MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("files[0]","upload."+(mime.contains("/")?mime.substring(mime.indexOf('/')+1):"jpg"),file).build();
+    void pickFile(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivityForResult(i,71);}
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request!=71||result!=RESULT_OK||data==null||data.getData()==null)return;
+        Uri uri=data.getData();
+        try {
+            String mime=getContentResolver().getType(uri); if(mime==null)mime="application/octet-stream";
+            String filename="upload";
+            Cursor cursor=getContentResolver().query(uri,null,null,null,null);
+            if(cursor!=null){try{int col=cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);if(cursor.moveToFirst()&&col>=0)filename=cursor.getString(col);}finally{cursor.close();}}
+            filename=filename.replaceAll("[\\\\/\\\\r\\\\n]","_");
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            try(InputStream in=getContentResolver().openInputStream(uri)){
+                if(in==null)throw new IOException("Unable to open selected file");
+                byte[] buffer=new byte[8192];int total=0;
+                for(int n;(n=in.read(buffer))!=-1;){total+=n;if(total>25*1024*1024)throw new IOException("File exceeds 25 MB limit");out.write(buffer,0,n);}
+            }
+            RequestBody file=RequestBody.create(out.toByteArray(),MediaType.parse(mime));
+            MultipartBody body=new MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("files[0]",filename,file).build();
             apiBody("POST","/channels/"+channel+"/messages",body,r->{toast("ส่งไฟล์แล้ว");loadMessages();});
-        }catch(Exception e){toast("แนบไฟล์ไม่สำเร็จ");}
+        }catch(Exception e){toast(e.getMessage()!=null&&e.getMessage().contains("25 MB")?"ไฟล์ใหญ่เกิน 25 MB":"แนบไฟล์ไม่สำเร็จ ตรวจสอบชนิดไฟล์และสิทธิ์ของบอท");}
     }
     void startPolling(){stopPolling();poll=new Runnable(){public void run(){if(screen==4&&visible){loadMessages();ui.postDelayed(this,12000);}}};ui.postDelayed(poll,12000);}
     void stopPolling(){if(poll!=null)ui.removeCallbacks(poll);}
@@ -204,7 +228,18 @@ public class MainActivity extends Activity {
     void renderMessage(JSONObject m)throws Exception{
         JSONObject author=m.getJSONObject("author");String id=m.optString("id"),uid=author.optString("id"),name=author.optString("global_name",author.optString("username","Unknown")),raw=m.optString("content");
         LinearLayout card=col();card.setPadding(dp(10),dp(9),dp(10),dp(9));card.setBackground(shape(PANEL,12));
-        LinearLayout head=row();TextView avatar=text(name.isEmpty()?"?":name.substring(0,1).toUpperCase(),13,Color.WHITE);avatar.setGravity(Gravity.CENTER);avatar.setBackground(shape(ACCENT,18));head.addView(avatar,new LinearLayout.LayoutParams(dp(30),dp(30)));
+        LinearLayout head=row();
+        FrameLayout avatarFrame=new FrameLayout(this);
+        ImageView avatar=new ImageView(this);avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);avatar.setBackground(shape(ACCENT,20));
+        avatarFrame.addView(avatar,new FrameLayout.LayoutParams(-1,-1));
+        loadAvatar(uid,author.optString("avatar",""),avatar);
+        JSONObject decoration=author.optJSONObject("avatar_decoration_data");
+        if(decoration!=null&&!decoration.optString("asset","").isEmpty()){
+            ImageView deco=new ImageView(this);deco.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            avatarFrame.addView(deco,new FrameLayout.LayoutParams(-1,-1));
+            loadImage("https://cdn.discordapp.com/avatar-decoration-presets/"+decoration.optString("asset")+".png?size=96",deco);
+        }
+        head.addView(avatarFrame,new LinearLayout.LayoutParams(dp(36),dp(36)));
         LinearLayout meta=col();TextView authorView=text(name+(uid.equals(botId)?"  •  BOT":""),14,TEXT);authorView.setTypeface(null,Typeface.BOLD);meta.addView(authorView);
         String time=m.optString("timestamp");TextView stamp=text(formatTime(time)+(m.isNull("edited_timestamp")?"":"  •  แก้ไขแล้ว"),10,MUTED);meta.addView(stamp);LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(0,-2,1);mp.leftMargin=dp(8);head.addView(meta,mp);
         card.addView(head);
@@ -218,17 +253,52 @@ public class MainActivity extends Activity {
     String formatTime(String iso){try{java.text.SimpleDateFormat in=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss",Locale.US);Date d=in.parse(iso.substring(0,19));return new SimpleDateFormat("dd MMM  HH:mm",Locale.getDefault()).format(d);}catch(Exception e){return iso;}}
     void openUrl(String u){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(u)));}catch(Exception e){toast("เปิดลิงก์ไม่ได้");}}
     void messageMenu(String id,String author,String raw,boolean mine){
-        ArrayList<String> opts=new ArrayList<>(Arrays.asList("ตอบกลับ","คัดลอกข้อความ","👍","❤️","😂","เพิ่ม Reaction"));
-        if(mine){opts.add("แก้ไขข้อความ");opts.add("ลบข้อความ");}
+        final Dialog dialog=new Dialog(this);
+        LinearLayout sheet=col();sheet.setPadding(dp(18),dp(14),dp(18),dp(20));sheet.setBackground(shape(PANEL,22));
+        View handle=new View(this);handle.setBackground(shape(MUTED,4));LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(dp(38),dp(4));hp.gravity=Gravity.CENTER;sheet.addView(handle,hp);
+        TextView title=heading("ข้อความจาก "+author);title.setTextSize(17);sheet.addView(title);
+        sheet.addView(text("เลือกการกระทำ หรือแตะ Reaction ด้านล่าง",12,MUTED));gap(sheet,10);
+        HorizontalScrollView reactions=new HorizontalScrollView(this);reactions.setHorizontalScrollBarEnabled(false);LinearLayout reactionRow=row();
+        String[] quick={"👍","❤️","😂","😮","😢","🎉","🔥","👀"};
+        for(String emoji:quick){TextView chip=text(emoji,22,TEXT);chip.setGravity(Gravity.CENTER);chip.setBackground(shape(PANEL2,14));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(dp(48),dp(44));cp.rightMargin=dp(7);reactionRow.addView(chip,cp);chip.setOnClickListener(v->{dialog.dismiss();react(id,emoji);});}
+        reactions.addView(reactionRow);sheet.addView(reactions);gap(sheet,12);
         String path="/channels/"+channel+"/messages/"+id;
-        new AlertDialog.Builder(this).setItems(opts.toArray(new String[0]),(d,i)->{String a=opts.get(i);
-            if(a.equals("ตอบกลับ")){replyTo=id;editId=null;composer.setHint("ตอบกลับ "+author);}
-            else if(a.equals("คัดลอกข้อความ")){((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("message",raw));toast("คัดลอกแล้ว");}
-            else if(a.equals("แก้ไขข้อความ")){editId=id;replyTo=null;composer.setText(raw);composer.setHint("แก้ไขข้อความ");composer.requestFocus();}
-            else if(a.equals("ลบข้อความ"))new AlertDialog.Builder(this).setMessage("ยืนยันลบข้อความนี้?").setPositiveButton("ลบ",(x,y)->api("DELETE",path,null,r->loadMessages())).setNegativeButton("ยกเลิก",null).show();
-            else if(a.equals("เพิ่ม Reaction")){EditText e=field("Emoji เช่น ⭐ หรือ :custom:",false);new AlertDialog.Builder(this).setTitle("Reaction").setView(e).setPositiveButton("เพิ่ม",(x,y)->react(id,e.getText().toString())).show();}
-            else react(id,a);
-        }).show();
+        addMenuAction(sheet,"↩   ตอบกลับ","เขียนข้อความโดยอ้างอิงข้อความนี้",()->{replyTo=id;editId=null;composer.setHint("ตอบกลับ "+author);composer.requestFocus();dialog.dismiss();},false);
+        addMenuAction(sheet,"＋   เพิ่ม Reaction","เลือก Emoji เพิ่มเติม",()->{dialog.dismiss();EditText e=field("Emoji หรือ Custom Emoji",false);new AlertDialog.Builder(this).setTitle("เพิ่ม Reaction").setView(e).setNegativeButton("ยกเลิก",null).setPositiveButton("เพิ่ม",(x,y)->{if(!e.getText().toString().trim().isEmpty())react(id,e.getText().toString().trim());}).show();},false);
+        addMenuAction(sheet,"▣   คัดลอกข้อความ","คัดลอกเนื้อหาไปยังคลิปบอร์ด",()->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("message",raw));toast("คัดลอกแล้ว");dialog.dismiss();},false);
+        if(mine){
+            addMenuAction(sheet,"✎   แก้ไขข้อความ","แก้ไขข้อความที่บอทส่ง",()->{editId=id;replyTo=null;composer.setText(raw);composer.setHint("แก้ไขข้อความ");composer.requestFocus();dialog.dismiss();},false);
+            addMenuAction(sheet,"⌫   ลบข้อความ","ลบข้อความนี้ออกจากช่อง",()->{dialog.dismiss();new AlertDialog.Builder(this).setMessage("ยืนยันลบข้อความนี้?").setNegativeButton("ยกเลิก",null).setPositiveButton("ลบ",(x,y)->api("DELETE",path,null,r->loadMessages())).show();},true);
+        }
+        addMenuAction(sheet,"⚑   ข้อมูลข้อความ","คัดลอก Message ID",()->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("message_id",id));toast("คัดลอก Message ID แล้ว");dialog.dismiss();},false);
+        dialog.setContentView(sheet);
+        dialog.show();
+        Window w=dialog.getWindow();
+        if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(-1,-2);w.setGravity(Gravity.BOTTOM);w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);WindowManager.LayoutParams lp=w.getAttributes();lp.dimAmount=0.55f;w.setAttributes(lp);}
+    }
+    void addMenuAction(LinearLayout parent,String title,String subtitle,Runnable run,boolean danger){
+        LinearLayout item=col();item.setPadding(dp(12),dp(10),dp(12),dp(10));item.setBackground(shape(danger?0xFF482D35:PANEL2,12));
+        TextView t=text(title,14,danger?0xFFFF858D:TEXT);t.setTypeface(null,Typeface.BOLD);item.addView(t);
+        item.addView(text(subtitle,11,MUTED));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(7);parent.addView(item,p);item.setOnClickListener(v->run.run());
+    }
+    void loadAvatar(String userId,String hash,ImageView view){
+        if(userId==null||userId.isEmpty()||hash==null||hash.isEmpty())return;
+        String ext=hash.startsWith("a_")?"gif":"png";
+        loadImage("https://cdn.discordapp.com/avatars/"+userId+"/"+hash+"."+ext+"?size=96",view);
+    }
+    void loadImage(String url,ImageView view){
+        Bitmap cached=avatarCache.get(url);if(cached!=null){view.setImageBitmap(cached);return;}
+        Request request=new Request.Builder().url(url).build();
+        http.newCall(request).enqueue(new Callback(){
+            public void onFailure(Call call,IOException e){}
+            public void onResponse(Call call,Response response)throws IOException{
+                try(ResponseBody body=response.body()){
+                    if(!response.isSuccessful()||body==null)return;
+                    byte[] bytes=body.bytes();Bitmap bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+                    if(bitmap!=null)ui.post(()->{avatarCache.put(url,bitmap);view.setImageBitmap(bitmap);});
+                }
+            }
+        });
     }
     void react(String id,String emoji){api("PUT","/channels/"+channel+"/messages/"+id+"/reactions/"+Uri.encode(emoji)+"/@me",new byte[0],null,r->loadMessages());}
 
