@@ -205,7 +205,7 @@ public class MainActivity extends Activity {
             String filename="upload";
             Cursor cursor=getContentResolver().query(uri,null,null,null,null);
             if(cursor!=null){try{int col=cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);if(cursor.moveToFirst()&&col>=0)filename=cursor.getString(col);}finally{cursor.close();}}
-            filename=filename.replaceAll("[\\\\/\\\\r\\\\n]","_");
+            filename=filename.replace("/", "_").replace("\\\\", "_").replace("\\r", "_").replace("\\n", "_");
             ByteArrayOutputStream out=new ByteArrayOutputStream();
             try(InputStream in=getContentResolver().openInputStream(uri)){
                 if(in==null)throw new IOException("Unable to open selected file");
@@ -281,7 +281,8 @@ public class MainActivity extends Activity {
         item.addView(text(subtitle,11,MUTED));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(7);parent.addView(item,p);item.setOnClickListener(v->run.run());
     }
     void loadAvatar(String userId,String hash,ImageView view){
-        if(userId==null||userId.isEmpty()||hash==null||hash.isEmpty())return;
+        if(userId==null||userId.isEmpty())return;
+        if(hash==null||hash.isEmpty()){loadImage("https://cdn.discordapp.com/embed/avatars/0.png",view);return;}
         String ext=hash.startsWith("a_")?"gif":"png";
         loadImage("https://cdn.discordapp.com/avatars/"+userId+"/"+hash+"."+ext+"?size=96",view);
     }
