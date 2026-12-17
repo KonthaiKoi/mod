@@ -302,7 +302,7 @@ public class MainActivity extends Activity {
             avatarFrame.addView(deco,new FrameLayout.LayoutParams(-1,-1));
             loadImage("https://cdn.discordapp.com/avatar-decoration-presets/"+decoration.optString("asset")+".png?size=96",deco);
         }
-        head.addView(avatarFrame,new LinearLayout.LayoutParams(dp(42),dp(42)));avatar.setOnClickListener(v->showUserProfile(name,uid,author));
+        head.addView(avatarFrame,new LinearLayout.LayoutParams(dp(42),dp(42)));final String profileName=name,profileUid=uid;final JSONObject profileAuthor=author;avatar.setOnClickListener(v->showUserProfile(profileName,profileUid,profileAuthor));
         LinearLayout meta=col();TextView authorView=text(name+(uid.equals(botId)?"  •  BOT":""),14,TEXT);authorView.setTypeface(null,Typeface.BOLD);meta.addView(authorView);
         String time=m.optString("timestamp");TextView stamp=text(formatTime(time)+(m.isNull("edited_timestamp")?"":"  •  แก้ไขแล้ว"),10,MUTED);meta.addView(stamp);LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(0,-2,1);mp.leftMargin=dp(8);head.addView(meta,mp);
         card.addView(head);
