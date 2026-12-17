@@ -1,0 +1,19 @@
+<resources>
+    <style name="BotChatTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#7C89FF</item>
+        <item name="android:statusBarColor">#17191F</item>
+        <item name="android:navigationBarColor">#17191F</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">#202127</item>
+    </style>
+    <style name="BotChatDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#8994FF</item>
+        <item name="android:colorBackground">#292C35</item>
+        <item name="android:textColorPrimary">#F2F3F5</item>
+        <item name="android:textColorSecondary">#A7ADBA</item>
+        <item name="android:windowBackground">#292C35</item>
+    </style>
+</resources>
