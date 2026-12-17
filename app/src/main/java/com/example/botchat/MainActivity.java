@@ -192,7 +192,7 @@ public class MainActivity extends Activity {
     void gateway(WebSocket ws,String raw){
         if(ws!=socket)return;
         try{JSONObject m=new JSONObject(raw);if(!m.isNull("s"))sequence=m.get("s");int op=m.getInt("op");
-            if(op==10){heartbeatMs=m.getJSONObject("d").getLong("heartbeat_interval");heartbeatAck=true;heartbeat=new Runnable(){public void run(){if(!heartbeatAck){retry(ws);return;}heartbeatAck=false;ws.send(new JSONObject().put("op",1).put("d",sequence).toString());ui.postDelayed(this,heartbeatMs);}};ui.postDelayed(heartbeat,heartbeatMs/2);
+            if(op==10){heartbeatMs=m.getJSONObject("d").getLong("heartbeat_interval");heartbeatAck=true;heartbeat=new Runnable(){public void run(){if(!heartbeatAck){retry(ws);return;}heartbeatAck=false;try{ws.send(new JSONObject().put("op",1).put("d",sequence).toString());}catch(Exception e){retry(ws);return;}ui.postDelayed(this,heartbeatMs);}};ui.postDelayed(heartbeat,heartbeatMs/2);
                 JSONObject props=new JSONObject().put("os","android").put("browser","BotChat").put("device","BotChat");
                 ws.send(new JSONObject().put("op",2).put("d",new JSONObject().put("token",token).put("intents",512|1024|2048|32768).put("properties",props).put("presence",new JSONObject().put("since",JSONObject.NULL).put("activities",new JSONArray()).put("status",status).put("afk",false))).toString());
             }else if(op==1){ws.send(new JSONObject().put("op",1).put("d",sequence).toString());}
