@@ -1,4 +1,4 @@
-name: Build BotChat APK (v3 preview)
+name: Build BotChat Studio APK
 on:
   push:
     branches: [ main, botchat-v2-preview, botchat-v3-redesign ]
@@ -20,11 +20,34 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
-      - name: Build APK
-        run: gradle --no-daemon :app:assembleDebug
+      - name: Validate signing secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.BOTCHAT_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.BOTCHAT_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.BOTCHAT_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.BOTCHAT_KEY_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_B64" || (echo "::error::Missing BOTCHAT_KEYSTORE_BASE64 repository secret"; exit 1)
+          test -n "$KEYSTORE_PASSWORD" || (echo "::error::Missing BOTCHAT_KEYSTORE_PASSWORD repository secret"; exit 1)
+          test -n "$KEY_ALIAS" || (echo "::error::Missing BOTCHAT_KEY_ALIAS repository secret"; exit 1)
+          test -n "$KEY_PASSWORD" || (echo "::error::Missing BOTCHAT_KEY_PASSWORD repository secret"; exit 1)
+      - name: Restore private signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.BOTCHAT_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/botchat-signing"
+          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/botchat-signing/botchat-upload.jks"
+          chmod 600 "$RUNNER_TEMP/botchat-signing/botchat-upload.jks"
+      - name: Build signed APK
+        env:
+          BOTCHAT_KEYSTORE_PATH: ${{ runner.temp }}/botchat-signing/botchat-upload.jks
+          BOTCHAT_KEYSTORE_PASSWORD: ${{ secrets.BOTCHAT_KEYSTORE_PASSWORD }}
+          BOTCHAT_KEY_ALIAS: ${{ secrets.BOTCHAT_KEY_ALIAS }}
+          BOTCHAT_KEY_PASSWORD: ${{ secrets.BOTCHAT_KEY_PASSWORD }}
+        run: gradle --no-daemon :app:assembleRelease
       - uses: actions/upload-artifact@v4
         with:
-          name: BotChat-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: BotChat-Studio-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
