@@ -222,7 +222,7 @@ public class MainActivity extends Activity {
             String filename="upload";
             Cursor cursor=getContentResolver().query(uri,null,null,null,null);
             if(cursor!=null){try{int col=cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);if(cursor.moveToFirst()&&col>=0)filename=cursor.getString(col);}finally{cursor.close();}}
-            filename=filename.replace("/", "_").replace("\\\\", "_").replace("\\r", "_").replace("\\n", "_");
+            filename=filename.replace("/", "_").replace("\\", "_").replace("\r", "_").replace("\n", "_");
             ByteArrayOutputStream out=new ByteArrayOutputStream();
             try(InputStream in=getContentResolver().openInputStream(uri)){
                 if(in==null)throw new IOException("Unable to open selected file");
