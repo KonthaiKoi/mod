@@ -95,7 +95,7 @@ public class MainActivity extends Activity {
         TextView intro=text("จัดการบัญชีบอทแยกจากบัญชีผู้ใช้ Discord",14,MUTED);c.addView(intro);gap(c,16);
         JSONObject a=accounts();JSONArray names=a.names();
         if(names!=null)for(int i=0;i<names.length();i++){String id=names.optString(i);JSONObject item=a.optJSONObject(id);if(item==null)continue;
-            LinearLayout r=row();LinearLayout info=col();TextView n=text(item.optString("name","Discord Bot"),16,TEXT);n.setTypeface(null,Typeface.BOLD);info.addView(n);info.addView(text("Bot ID: "+item.optString("botId","—"),12,MUTED));r.addView(info,new LinearLayout.LayoutParams(0,-2,1));r.addView(action("เลือก",()->{loadProfile(id);prefs.edit().putString("active_profile",id).apply();loadGuildCache();accountHome();connectGateway();}));card(c,r);
+            LinearLayout r=row();LinearLayout info=col();TextView n=text(item.optString("name","Discord Bot"),16,TEXT);n.setTypeface(null,Typeface.BOLD);info.addView(n);info.addView(text("Bot ID: "+item.optString("botId","—"),12,MUTED));r.addView(info,new LinearLayout.LayoutParams(0,-2,1));r.addView(action("เลือก",()->{disconnectGateway();loadProfile(id);prefs.edit().putString("active_profile",id).apply();loadGuildCache();accountHome();connectGateway();}));card(c,r);
         }
         gap(c,8);c.addView(action("+ เพิ่มบัญชีบอท",()->addAccount()));
         c.addView(text("ใช้ Bot Token จาก Discord Developer Portal เท่านั้น อย่าใส่ User Token และอย่าแชร์ Token ให้ผู้อื่น",12,MUTED));
@@ -274,7 +274,7 @@ public class MainActivity extends Activity {
     }
     void cacheGuild(JSONObject partial){
         if(partial==null)return;String id=partial.optString("id");if(id.isEmpty())return;
-        api("GET","/guilds/"+id,null,r->{JSONObject full=new JSONObject(r);guilds.put(id,full);saveGuildCache();if(screen==2||screen==3)accountHome();});
+        api("GET","/guilds/"+id,null,r->{JSONObject full=new JSONObject(r);guilds.put(id,full);saveGuildCache();});
     }
     void scheduleReconnect(WebSocket ws){
         if(ws!=null&&socket!=ws)return;disconnectGateway();if(!visible||token.isEmpty())return;
