@@ -29,6 +29,21 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+      - name: Package complete source and debug APK bundle
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="$RUNNER_TEMP/BotChat-Studio-4.1.2"
+          mkdir -p "$BUNDLE_DIR"
+          git archive HEAD | tar -x -C "$BUNDLE_DIR"
+          cp app/build/outputs/apk/debug/app-debug.apk "$BUNDLE_DIR/BotChat-Studio-4.1.2-debug.apk"
+          cd "$BUNDLE_DIR"
+          zip -qr "$RUNNER_TEMP/BotChat-Studio-4.1.2-complete.zip" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BotChat-Studio-4.1.2-complete
+          path: \${{ runner.temp }}/BotChat-Studio-4.1.2-complete.zip
+          if-no-files-found: error
+          retention-days: 30
       - name: Check whether stable signing is configured
         id: signing-check
         env:
