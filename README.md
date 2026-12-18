@@ -2,6 +2,11 @@
 
 BotChat Studio is an independent Android workspace for managing Discord bot accounts and using server resources that those bots are permitted to access. It is not an official Discord app and does not log in as a human Discord user.
 
+## V4.1 improvements
+- Discord-style mention picker for `@everyone`, `@here`, individual users, and server roles. Sends explicit `allowed_mentions`, and asks before global or role notifications. Discord permissions still determine whether notifications are delivered.
+- Inline image previews (including animated formats supported by Glide), inline video playback, audio playback controls, PDF page preview, and text preview for common text formats.
+- Other attachment types can be downloaded through Android's Download Manager and opened with a compatible installed app.
+
 ## V4 improvements
 - Channel list grouped by its actual category (`parent_id`), with category collapse and channel search.
 - Circular bot and member avatars, profile identity sheet, and subtle page/message entrance motion.
