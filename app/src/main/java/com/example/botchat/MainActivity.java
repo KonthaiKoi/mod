@@ -226,7 +226,7 @@ public class MainActivity extends Activity {
     }
 
     void openChat(String id,String name){
-        channel=id;channelName=name;channelTopic="";animateMessageBatch=true;for(JSONObject item:channels)if(id.equals(item.optString("id"))){channelTopic=item.optString("topic","");break;}replyTo=null;editId=null;mentionQuery="";page("# "+name,4);
+        releaseActiveMedia();channel=id;channelName=name;channelTopic="";animateMessageBatch=true;for(JSONObject item:channels)if(id.equals(item.optString("id"))){channelTopic=item.optString("topic","");break;}replyTo=null;editId=null;mentionQuery="";page("# "+name,4);
         LinearLayout tools=row();tools.addView(subtleAction("‹ ช่อง",()->loadChannels()),new LinearLayout.LayoutParams(-2,-2));tools.addView(text("   "+name,15,TEXT),new LinearLayout.LayoutParams(0,-2,1));tools.addView(subtleAction("📌",()->showPinnedMessages()));tools.addView(subtleAction("↻",()->loadMessages()));body.addView(tools);if(!channelTopic.isEmpty()){TextView topic=text(channelTopic,11,MUTED);topic.setPadding(dp(5),dp(6),dp(5),dp(8));body.addView(topic);}
         messageScroll=new ScrollView(this);messageScroll.setFillViewport(false);messages=col();messages.setPadding(dp(4),dp(10),dp(4),dp(10));messageScroll.addView(messages);body.addView(messageScroll,new LinearLayout.LayoutParams(-1,0,1));
         typingView=text("",12,MUTED);body.addView(typingView);
@@ -236,8 +236,9 @@ public class MainActivity extends Activity {
         composer=field("ส่งข้อความใน #"+name,false);composer.setSingleLine(false);composer.setMinLines(1);composer.setMaxLines(4);composer.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2000)});bar.addView(composer,new LinearLayout.LayoutParams(0,-2,1));
         TextView mention=subtleAction("@",()->promptMentionSearch());bar.addView(mention);TextView send=action("➤",()->sendMessage());bar.addView(send);body.addView(bar);
         composer.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int before,int count){scheduleMentionLookup(s.toString());}public void afterTextChanged(Editable e){if(e.length()>0&&System.currentTimeMillis()-typedAt>5000){typedAt=System.currentTimeMillis();api("POST","/channels/"+channel+"/typing",new byte[0],null,r->{});}}});
-        loadMessages();startPolling();
+        refreshRoleNames();loadMessages();startPolling();
     }
+    void refreshRoleNames(){String selectedGuild=guild;api("GET","/guilds/"+selectedGuild+"/roles",null,r->{if(!selectedGuild.equals(guild))return;try{JSONArray a=new JSONArray(r);roleNames.clear();for(int i=0;i<a.length();i++){JSONObject role=a.optJSONObject(i);if(role!=null)roleNames.put(role.optString("id"),role.optString("name"));}}catch(Exception ignored){}});}
     void showEmojiPicker(){
         final Dialog dialog=new Dialog(this);
         LinearLayout panel=col();panel.setPadding(dp(16),dp(14),dp(16),dp(18));panel.setBackground(shape(PANEL,22));
@@ -285,11 +286,13 @@ public class MainActivity extends Activity {
         if(at<0||(at>0&&(before.substring(at-1,at).equals("<")||Character.isLetterOrDigit(before.charAt(at-1))))){mentionQuery="";if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);return;}
         String query=before.substring(at+1);if(query.contains(" ")||query.contains("\\n")){mentionQuery="";return;}
         if(query.isEmpty()){if(!"@picker".equals(mentionQuery)){mentionQuery="@picker";mentionStart=at;mentionEnd=cursor;if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);mentionLookupTask=()->promptMentionSearch();ui.postDelayed(mentionLookupTask,180);}return;}
+        if(query.equalsIgnoreCase("everyone")||query.equalsIgnoreCase("here")){mentionStart=at;mentionEnd=cursor;mentionQuery="@picker";if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);mentionLookupTask=()->promptMentionSearch();ui.postDelayed(mentionLookupTask,120);return;}
         if(query.equals(mentionQuery))return;mentionQuery=query;mentionStart=at;mentionEnd=cursor;if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);
         final String q=query;final int st=mentionStart,en=mentionEnd;mentionLookupTask=()->lookupMentionMembers(q,st,en);ui.postDelayed(mentionLookupTask,450);
     }
     void promptMentionSearch(){
-        final int start=mentionStart,end=mentionEnd;String[] options={"@everyone  ·  แจ้งเตือนทั้งเซิร์ฟเวอร์","@here  ·  แจ้งเตือนสมาชิกที่ออนไลน์","ผู้ใช้  ·  ค้นหาสมาชิก","บทบาท  ·  ค้นหา Role"};
+        if(!"@picker".equals(mentionQuery)){int cursor=Math.max(0,composer==null?0:composer.getSelectionStart());mentionStart=cursor;mentionEnd=cursor;}
+        mentionQuery="@picker";final int start=mentionStart,end=mentionEnd;String[] options={"@everyone  ·  แจ้งเตือนทั้งเซิร์ฟเวอร์","@here  ·  แจ้งเตือนสมาชิกที่ออนไลน์","ผู้ใช้  ·  ค้นหาสมาชิก","บทบาท  ·  ค้นหา Role"};
         dialog().setTitle("Mention").setItems(options,(d,which)->{
             if(which==0)insertMentionText("@everyone ",start,end);
             else if(which==1)insertMentionText("@here ",start,end);
@@ -316,7 +319,7 @@ public class MainActivity extends Activity {
         if(list.getChildCount()==0)list.addView(text("ไม่พบบทบาทที่ตรงกับคำค้น",13,MUTED));
         panel.addView(scroll,new LinearLayout.LayoutParams(-1,dp(280)));dlg.setContentView(panel);dlg.show();Window w=dlg.getWindow();if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(-1,-2);w.setGravity(Gravity.BOTTOM);}
     }
-    void lookupMentionMembers(String query,int start,int end){if(query==null||query.trim().isEmpty())return;String q=query.trim();String selectedChannel=channel;int requestGeneration=generation;api("GET","/guilds/"+guild+"/members/search?query="+Uri.encode(q)+"&limit=8",null,r->{if(requestGeneration!=generation||!selectedChannel.equals(channel)||(start>=0&&!q.equals(mentionQuery)))return;showMentionMembers(new JSONArray(r),q,start,end);});}
+    void lookupMentionMembers(String query,int start,int end){if(query==null||query.trim().isEmpty())return;String q=query.trim();String selectedChannel=channel;int requestGeneration=generation;api("GET","/guilds/"+guild+"/members/search?query="+Uri.encode(q)+"&limit=8",null,r->{if(requestGeneration!=generation||!selectedChannel.equals(channel)||(start>=0&&!q.equals(mentionQuery)&&!"@picker".equals(mentionQuery)))return;showMentionMembers(new JSONArray(r),q,start,end);});}
     void showMentionMembers(JSONArray found,String query,int start,int end){if(mentionDialog!=null&&mentionDialog.isShowing())mentionDialog.dismiss();mentionDialog=new Dialog(this);LinearLayout panel=col();panel.setPadding(dp(18),dp(16),dp(18),dp(18));panel.setBackground(shape(PANEL,20));TextView title=heading("เลือกสมาชิก");title.setTextSize(18);panel.addView(title);panel.addView(text("ผลการค้นหา: "+query,12,MUTED));gap(panel,8);ScrollView scroll=new ScrollView(this);LinearLayout list=col();scroll.addView(list);
         for(int i=0;i<found.length();i++){JSONObject member=found.optJSONObject(i);if(member==null)continue;JSONObject user=member.optJSONObject("user");if(user==null)user=new JSONObject();String id=user.optString("id","");String nick=cleanName(member.optString("nick",""),cleanName(user.optString("global_name",""),cleanName(user.optString("username",""),"สมาชิก")));String username=cleanName(user.optString("username",""),nick);LinearLayout option=col();option.setPadding(dp(12),dp(10),dp(12),dp(10));option.setBackground(shape(PANEL2,12));TextView n=text(nick,14,TEXT);n.setTypeface(null,Typeface.BOLD);option.addView(n);option.addView(text("@"+username+"  ·  "+id,11,MUTED));LinearLayout.LayoutParams op=new LinearLayout.LayoutParams(-1,-2);op.bottomMargin=dp(6);list.addView(option,op);option.setOnClickListener(v->{mentionDialog.dismiss();insertMention(id,start,end);});}
         if(list.getChildCount()==0)list.addView(text("ไม่พบสมาชิก หรือบอทไม่มีสิทธิ์ค้นหาสมาชิก",13,MUTED));panel.addView(scroll,new LinearLayout.LayoutParams(-1,dp(280)));mentionDialog.setContentView(panel);mentionDialog.show();Window w=mentionDialog.getWindow();if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(-1,-2);w.setGravity(Gravity.BOTTOM);}}
@@ -395,12 +398,10 @@ public class MainActivity extends Activity {
         }
         LinearLayout row=row();TextView icon=text(mime.startsWith("audio/")?"♫":lower.endsWith(".pdf")?"▤":"▧",22,ACCENT);row.addView(icon,new LinearLayout.LayoutParams(dp(38),dp(42)));
         LinearLayout details=col();TextView name=text(filename,13,TEXT);name.setTypeface(null,Typeface.BOLD);details.addView(name);long size=file.optLong("size",0);details.addView(text(mime+"  ·  "+formatFileSize(size),10,MUTED));row.addView(details,new LinearLayout.LayoutParams(0,-2,1));
-        TextView open=subtleAction(mime.startsWith("audio/")?"▶ เล่น":"เปิดไฟล์",()->{if(mime.startsWith("audio/"))playAudio(url,openAudioButtonHolder(parent));else openAttachment(url,filename,mime);});
         // Keep a dedicated audio control for streaming playback and a generic file action for the rest.
         if(mime.startsWith("audio/")){TextView audio=subtleAction("▶ เล่นเสียง",null);audio.setOnClickListener(v->playAudio(url,audio));row.addView(audio);}else{TextView action=subtleAction(lower.endsWith(".pdf")?"ดู PDF":"เปิด / ดาวน์โหลด",()->openAttachment(url,filename,mime));row.addView(action);}
         row.setPadding(dp(8),dp(6),dp(8),dp(6));row.setBackground(shape(PANEL2,10));LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.leftMargin=dp(38);rp.bottomMargin=dp(7);parent.addView(row,rp);
     }
-    TextView openAudioButtonHolder(LinearLayout parent){return text("",1,TEXT);}
     String formatFileSize(long size){if(size<=0)return "ขนาดไฟล์ไม่ระบุ";if(size<1024)return size+" B";if(size<1024*1024)return String.format(Locale.US,"%.1f KB",size/1024.0);return String.format(Locale.US,"%.1f MB",size/(1024.0*1024.0));}
     void showImagePreview(String url,String filename){
         Dialog d=new Dialog(this);LinearLayout box=col();box.setPadding(dp(10),dp(10),dp(10),dp(10));box.setBackground(shape(BG,18));TextView title=text(filename,13,TEXT);title.setPadding(dp(5),dp(4),dp(5),dp(8));box.addView(title);
