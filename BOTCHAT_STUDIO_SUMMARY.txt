@@ -1,0 +1,209 @@
+BOTCHAT STUDIO 4.1.2
+PROJECT SUMMARY AND HANDOVER NOTES
+Date: 18 December 2026
+Repository: https://github.com/KonthaiKoi/mod
+Development branch: botchat-v4-feature-complete
+Application ID: com.example.botchat
+Version name: 4.1.2
+Version code: 8
+
+============================================================
+1. PROJECT PURPOSE
+============================================================
+
+BotChat Studio is an Android application for managing Discord bot accounts and using Discord server resources that those bots are permitted to access. It is an independent third-party application, not an official Discord client. It uses Bot Tokens and does not log in as a human Discord user.
+
+The project is intended to provide a Discord-like workspace for bot operators, with a dark interface, server/channel navigation, message tools, mention assistance, attachment previews, and local bot-profile storage.
+
+============================================================
+2. TECHNOLOGY AND BUILD CONFIGURATION
+============================================================
+
+- Platform: Android
+- Main implementation: Java
+- Application ID: com.example.botchat
+- Minimum Android SDK: 26
+- Compile SDK: 34
+- Target SDK: 34
+- Android Gradle Plugin: 8.5.2
+- Gradle wrapper/build version used by CI: 8.7
+- Java used by CI: Java 17
+- HTTP and WebSocket client: OkHttp 4.12.0
+- Image loading: Glide 4.16.0
+- Discord API base: Discord API v10
+- Bot connection: Discord Gateway WebSocket
+- Local token protection: AES-GCM using Android Keystore
+
+The GitHub Actions workflow builds a Debug APK on pushes to the development branch. The workflow also packages the tracked source files, generated Debug APK, and this summary into a single ZIP artifact.
+
+============================================================
+3. ACCOUNT AND SERVER WORKSPACE
+============================================================
+
+Implemented:
+- Multiple bot-account profiles can be stored on the device.
+- Bot identity information is retrieved from Discord and displayed in the app.
+- Bot Tokens are encrypted locally using AES-GCM with a key held by Android Keystore.
+- The app uses the Authorization: Bot scheme.
+- The user enters a Server ID manually instead of receiving an automatically populated server list.
+- The bot must already be a member of the selected server and have the permissions required for each operation.
+- Server channels are retrieved using Discord API endpoints.
+- Text and announcement channels are available for chat.
+- Channel categories are grouped using their parent IDs.
+- Categories can be collapsed, and the channel list can be searched.
+- Channel topics can be displayed.
+
+Important security note:
+Only use Bot Tokens for bots that the operator owns or is authorized to manage. Never publish a token, commit it to source control, or send it through chat. If a token is exposed, revoke it through Discord's developer tools and replace it.
+
+============================================================
+4. CHAT AND MESSAGE FEATURES
+============================================================
+
+Implemented:
+- Load and display recent channel messages.
+- Send text messages.
+- Reply to a message.
+- Edit messages authored by the active bot.
+- Delete messages authored by the active bot, with an optional confirmation.
+- Copy message text and message IDs.
+- Copy a Discord message permalink.
+- Add reactions using available emoji.
+- Display message timestamps and edited status.
+- Display text from message embeds.
+- Display typing activity received through the Gateway.
+- Poll messages at a configurable interval.
+- Pause message polling while local media playback is active.
+- Stop active audio/video playback when leaving a chat or when the activity stops.
+
+Typing indicator fix:
+- The app checks the Gateway typing event's user ID.
+- It ignores typing events whose user ID matches the active bot ID.
+- Typing activity from other users is shown temporarily and cleared automatically after six seconds.
+- This prevents the app from reporting that its own bot is typing as though another member were typing.
+
+============================================================
+5. MENTION FEATURES
+============================================================
+
+Implemented:
+- Mention chooser opened by typing @ or using the mention control.
+- @everyone and @here options.
+- Search for individual server members.
+- Search for server roles.
+- User mentions are sent using Discord user mention IDs.
+- Role mentions are sent using Discord role mention IDs.
+- Explicit allowed_mentions data is included with outgoing messages.
+- Confirmation is shown before sending global or role mentions.
+- Role names are cached for readable display.
+- User, role, @everyone, and @here mention tokens are styled blue with a subtle background highlight in the message composer and rendered messages.
+
+Discord's permissions and role settings still determine whether a mention can actually notify members. The app cannot override Discord permissions.
+
+============================================================
+6. ATTACHMENTS AND MEDIA
+============================================================
+
+Implemented:
+- Select and upload attachments from Android's document picker.
+- Upload size limit in the current app code: 25 MB.
+- Inline image previews using Glide.
+- Image preview dialog.
+- Audio playback using Android MediaPlayer.
+- Video preview cards with a consistent size.
+- A separate in-app video player dialog for each selected clip.
+- The video player adjusts its display size using the video's reported width and height.
+- A download action is available for video attachments.
+- PDF preview using Android PdfRenderer, with page navigation.
+- Text preview for common text formats, including TXT, MD, JSON, XML, CSV, and LOG.
+- Other file types can be downloaded and opened by a compatible Android app.
+
+Video filename classification update in 4.1.2:
+The video attachment detector recognizes a broader set of filename extensions, including MP4, WebM, M4V, MOV, 3GP, 3G2, MKV, AVI, MPEG, MPG, OGV, FLV, WMV, MTS, M2TS, TS, VOB, and ASF. This avoids treating many common video files as generic attachments merely because the server supplied an empty or generic MIME type.
+
+Video compatibility limitation:
+The in-app player uses Android's native video playback stack. Playback support can still vary by device, Android version, container, and video/audio codec. Recognizing a file as a video does not guarantee that every encoding can be decoded on every phone. If a clip still cannot play, that is a codec/device compatibility limitation rather than proof that the attachment is missing. The user should be shown a clear fallback option to download the original file. The app has not been tested against every possible video format or codec.
+
+============================================================
+7. SETTINGS AND USER EXPERIENCE
+============================================================
+
+Implemented:
+- Thai and English language selection for supported labels.
+- Animation enable/disable setting.
+- Delete confirmation enable/disable setting.
+- Configurable message refresh interval (8, 12, 20, or 30 seconds).
+- Bot presence status controls.
+- Update checker that checks the latest GitHub Release and opens the download page when available.
+- Dark interface with grouped panels and message cards.
+- Avatar loading and basic member identity dialog.
+
+The update checker opens a download page; it does not silently install an update.
+
+============================================================
+8. FEATURES NOT IMPLEMENTED / API BOUNDARIES
+============================================================
+
+The following should not be represented as working features unless they are implemented and tested in a later version:
+- Voice-channel or Stage-channel calling.
+- Full Discord user-client functions.
+- User direct messages.
+- Full moderation and server administration.
+- Slash-command management.
+- Forum and Media channel posting/thread management.
+- All possible video and audio codecs.
+- Unrestricted server/member discovery.
+
+Some data and features depend on Discord bot permissions and privileged intents. Message content, embeds, and attachments can depend on the MESSAGE_CONTENT privileged intent being enabled and approved for the bot application. Member search and other member-related capabilities depend on the relevant server permissions and API availability.
+
+============================================================
+9. BUILD AND RELEASE STATUS
+============================================================
+
+Current application version in source:
+- Version name: 4.1.2
+- Version code: 8
+
+The CI workflow builds a Debug APK. Stable Release signing is conditional on the repository's private signing secrets being configured. At the time of this handover, do not assume that a stable release signing key is configured.
+
+A Debug APK may not be installable as an in-place update over an APK signed with a different certificate. Android checks signing certificates during updates. Do not uninstall an existing app merely to test a new Debug APK unless the operator has securely backed up all required local data, including bot-account access information. Never put signing keys or passwords in this summary or source repository.
+
+The complete ZIP artifact is intended to contain:
+- Tracked project source files from the checked-out branch.
+- The Debug APK produced by the same CI run.
+- This BOTCHAT_STUDIO_SUMMARY.txt file.
+
+The source archive excludes the .git directory and local machine-specific or untracked files. It does not contain user bot tokens or private signing credentials.
+
+============================================================
+10. TESTING STILL REQUIRED
+============================================================
+
+CI compilation confirms that Gradle and Java compilation completed. It does not prove that every UI flow works on a physical Android device.
+
+Recommended device checks:
+1. Open the app and confirm that the bot profile can still be loaded.
+2. Open a server and text channel that the bot is allowed to access.
+3. Type a normal message and verify that the bot does not appear as another person in the typing indicator.
+4. Ask another member to type and verify that their typing indicator appears and clears.
+5. Type a user mention, role mention, @everyone, and @here; verify blue styling before sending and after the message is rendered.
+6. Confirm that the global/role mention confirmation still appears.
+7. Test several video files with different extensions, including MP4, MKV, AVI, MOV, and WebM, where available.
+8. Confirm that video cards have consistent dimensions and that opening one clip does not open another clip or navigate to an unrelated screen.
+9. Confirm that unsupported video encodings show an understandable fallback and preserve the ability to download the original attachment.
+10. Test image, audio, PDF, text, and generic file attachments.
+11. Test navigation away from a channel while media is playing and confirm playback is released safely.
+
+============================================================
+11. SOURCE CONTROL NOTES
+============================================================
+
+Repository:
+https://github.com/KonthaiKoi/mod
+
+Development branch:
+botchat-v4-feature-complete
+
+The development branch is separate from main. The source bundle is a snapshot of the development branch at the commit that triggered the CI build. Do not merge the branch into main unless the repository owner explicitly chooses to do so.
+
+End of summary.
