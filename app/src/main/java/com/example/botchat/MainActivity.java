@@ -5,6 +5,9 @@ import android.content.*;
 import android.graphics.Color;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.pdf.PdfRenderer;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.view.animation.DecelerateInterpolator;
@@ -56,6 +59,10 @@ public class MainActivity extends Activity {
     TextView typingView;
     final LinkedHashMap<String,JSONObject> guilds=new LinkedHashMap<>();
     final ArrayList<JSONObject> channels=new ArrayList<>();
+    final LinkedHashMap<String,String> roleNames=new LinkedHashMap<>();
+    MediaPlayer activeAudioPlayer;
+    VideoView activeVideoView;
+    boolean mediaPlaying=false;
     final LinkedHashMap<String,Bitmap> avatarCache=new LinkedHashMap<String,Bitmap>(64,0.75f,true){protected boolean removeEldestEntry(Map.Entry<String,Bitmap> e){return size()>64;}};
     final Set<String> avatarPending=ConcurrentHashMap.newKeySet();
 
@@ -76,7 +83,7 @@ public class MainActivity extends Activity {
         if(token.isEmpty()) accountPicker(); else { loadGuildCache(); accountHome(); refreshBotProfile(); }
     }
     @Override protected void onStart(){super.onStart();visible=true;if(!token.isEmpty())connectGateway();if(screen==4)startPolling();}
-    @Override protected void onStop(){super.onStop();visible=false;stopPolling();disconnectGateway();}
+    @Override protected void onStop(){super.onStop();visible=false;stopPolling();disconnectGateway();releaseActiveMedia();}
     int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
     String tr(String th,String en){return "en".equals(language)?en:th;}
     String cleanName(String value,String fallback){if(value==null)return fallback;String v=value.trim();if(v.isEmpty()||v.equalsIgnoreCase("null")||v.equalsIgnoreCase("undefined"))return fallback;return v;}
@@ -245,19 +252,71 @@ public class MainActivity extends Activity {
     }
     void sendMessage(){
         String value=composer.getText().toString().trim();if(value.isEmpty())return;if(value.length()>2000){toast("ข้อความยาวเกินขีดจำกัด 2,000 ตัวอักษร");return;}
+        boolean globalPing=java.util.regex.Pattern.compile("(?i)(^|[^a-z0-9_])@(everyone|here)\\b").matcher(value).find();
+        boolean rolePing=java.util.regex.Pattern.compile("<@&[0-9]{17,20}>").matcher(value).find();
+        if(globalPing||rolePing){
+            String warning=globalPing?"ข้อความนี้มี @everyone หรือ @here ซึ่งอาจแจ้งเตือนสมาชิกจำนวนมาก":"ข้อความนี้มี Role mention ซึ่งอาจแจ้งเตือนสมาชิกในบทบาทนั้น";
+            dialog().setTitle("ยืนยันการ Mention").setMessage(warning+"\\n\\nDiscord จะส่งการแจ้งเตือนได้เฉพาะเมื่อบอทมีสิทธิ์ที่เหมาะสม และบทบาทอนุญาตให้ Mention").setNegativeButton("กลับไปแก้ไข",null).setPositiveButton("ส่งข้อความ",(d,w)->sendMessageNow(value)).show();
+            return;
+        }
+        sendMessageNow(value);
+    }
+    void sendMessageNow(String value){
         try{JSONObject j=new JSONObject().put("content",value).put("allowed_mentions",allowedMentions(value));if(replyTo!=null&&editId==null)j.put("message_reference",new JSONObject().put("message_id",replyTo));
             String path="/channels/"+channel+"/messages"+(editId==null?"":"/"+editId);
-            api(editId==null?"POST":"PATCH",path,j.toString().getBytes("UTF-8"),"application/json",r->{composer.setText("");replyTo=null;editId=null;composer.setHint("ส่งข้อความใน #"+channelName);hideKeyboard();loadMessages();});
+            api(editId==null?"POST":"PATCH",path,j.toString().getBytes("UTF-8"),"application/json",r->{composer.setText("");replyTo=null;editId=null;mentionQuery="";composer.setHint("ส่งข้อความใน #"+channelName);hideKeyboard();loadMessages();});
         }catch(Exception e){toast("สร้างข้อความไม่สำเร็จ");}
     }
-    JSONObject allowedMentions(String content)throws Exception{JSONArray users=new JSONArray();java.util.regex.Matcher m=java.util.regex.Pattern.compile("<@!?([0-9]{17,20})>").matcher(content);HashSet<String> seen=new HashSet<>();while(m.find()){String id=m.group(1);if(seen.add(id))users.put(id);}JSONObject allowed=new JSONObject();if(users.length()>0)allowed.put("users",users);else allowed.put("parse",new JSONArray());return allowed;}
-    void scheduleMentionLookup(String content){if(composer==null)return;int cursor=Math.max(0,Math.min(composer.getSelectionStart(),content.length()));String before=content.substring(0,cursor);int at=before.lastIndexOf("@");if(at<0||(at>0&&(before.substring(at-1,at).equals("<")||Character.isLetterOrDigit(before.charAt(at-1))))){mentionQuery="";if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);return;}String query=before.substring(at+1);if(query.contains(" ")||query.contains("\n")){mentionQuery="";return;}if(query.isEmpty()){mentionQuery="";if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);return;}if(query.equals(mentionQuery))return;mentionQuery=query;mentionStart=at;mentionEnd=cursor;if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);final String q=query;final int st=mentionStart,en=mentionEnd;mentionLookupTask=()->lookupMentionMembers(q,st,en);ui.postDelayed(mentionLookupTask,450);}
-    void promptMentionSearch(){EditText search=field("ค้นหาชื่อหรือชื่อเล่นสมาชิก",false);dialog().setTitle("เพิ่มการกล่าวถึงสมาชิก").setMessage("เลือกสมาชิกเพื่อแทรก @mention ลงในข้อความ").setView(search).setNegativeButton("ยกเลิก",null).setPositiveButton("ค้นหา",(d,w)->lookupMentionMembers(search.getText().toString().trim(),-1,-1)).show();}
+    JSONObject allowedMentions(String content)throws Exception{
+        JSONArray users=new JSONArray(),roles=new JSONArray(),parse=new JSONArray();HashSet<String> seenUsers=new HashSet<>(),seenRoles=new HashSet<>();
+        java.util.regex.Matcher userMatcher=java.util.regex.Pattern.compile("<@!?([0-9]{17,20})>").matcher(content);
+        while(userMatcher.find()){String id=userMatcher.group(1);if(seenUsers.add(id))users.put(id);}
+        java.util.regex.Matcher roleMatcher=java.util.regex.Pattern.compile("<@&([0-9]{17,20})>").matcher(content);
+        while(roleMatcher.find()){String id=roleMatcher.group(1);if(seenRoles.add(id))roles.put(id);}
+        if(java.util.regex.Pattern.compile("(?i)(^|[^a-z0-9_])@(everyone|here)\\b").matcher(content).find())parse.put("everyone");
+        JSONObject allowed=new JSONObject().put("parse",parse);if(users.length()>0)allowed.put("users",users);if(roles.length()>0)allowed.put("roles",roles);return allowed;
+    }
+    void scheduleMentionLookup(String content){
+        if(composer==null)return;int cursor=Math.max(0,Math.min(composer.getSelectionStart(),content.length()));String before=content.substring(0,cursor);int at=before.lastIndexOf("@");
+        if(at<0||(at>0&&(before.substring(at-1,at).equals("<")||Character.isLetterOrDigit(before.charAt(at-1))))){mentionQuery="";if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);return;}
+        String query=before.substring(at+1);if(query.contains(" ")||query.contains("\\n")){mentionQuery="";return;}
+        if(query.isEmpty()){if(!"@picker".equals(mentionQuery)){mentionQuery="@picker";mentionStart=at;mentionEnd=cursor;if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);mentionLookupTask=()->promptMentionSearch();ui.postDelayed(mentionLookupTask,180);}return;}
+        if(query.equals(mentionQuery))return;mentionQuery=query;mentionStart=at;mentionEnd=cursor;if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);
+        final String q=query;final int st=mentionStart,en=mentionEnd;mentionLookupTask=()->lookupMentionMembers(q,st,en);ui.postDelayed(mentionLookupTask,450);
+    }
+    void promptMentionSearch(){
+        final int start=mentionStart,end=mentionEnd;String[] options={"@everyone  ·  แจ้งเตือนทั้งเซิร์ฟเวอร์","@here  ·  แจ้งเตือนสมาชิกที่ออนไลน์","ผู้ใช้  ·  ค้นหาสมาชิก","บทบาท  ·  ค้นหา Role"};
+        dialog().setTitle("Mention").setItems(options,(d,which)->{
+            if(which==0)insertMentionText("@everyone ",start,end);
+            else if(which==1)insertMentionText("@here ",start,end);
+            else if(which==2)promptUserSearch(start,end);
+            else promptRoleSearch(start,end);
+        }).setNegativeButton("ยกเลิก",(d,w)->{mentionQuery="";}).show();
+    }
+    void promptUserSearch(int start,int end){EditText search=field("ค้นหาชื่อหรือชื่อเล่นสมาชิก",false);dialog().setTitle("ค้นหาผู้ใช้").setView(search).setNegativeButton("ยกเลิก",null).setPositiveButton("ค้นหา",(d,w)->lookupMentionMembers(search.getText().toString().trim(),start,end)).show();}
+    void promptRoleSearch(int start,int end){EditText search=field("ค้นหาชื่อ Role",false);dialog().setTitle("ค้นหาบทบาท (Role)").setView(search).setNegativeButton("ยกเลิก",null).setPositiveButton("ค้นหา",(d,w)->lookupMentionRoles(search.getText().toString().trim(),start,end)).show();}
+    void insertMentionText(String value,int start,int end){
+        if(composer==null)return;Editable e=composer.getText();int a=start<0?Math.max(0,composer.getSelectionStart()):Math.max(0,Math.min(start,e.length()));int b=end<0?a:Math.max(a,Math.min(end,e.length()));e.replace(a,b,value);composer.setSelection(Math.min(e.length(),a+value.length()));composer.requestFocus();mentionQuery="";
+    }
+    void lookupMentionRoles(String query,int start,int end){
+        if(query==null||query.trim().isEmpty())return;String q=query.trim();
+        api("GET","/guilds/"+guild+"/roles",null,r->{JSONArray all=new JSONArray(r);JSONArray matches=new JSONArray();roleNames.clear();
+            for(int i=0;i<all.length();i++){JSONObject role=all.optJSONObject(i);if(role==null)continue;String id=role.optString("id"),name=role.optString("name");if(id.equals(guild))continue;roleNames.put(id,name);if(name.toLowerCase(Locale.ROOT).contains(q.toLowerCase(Locale.ROOT))&&!role.optBoolean("managed"))matches.put(role);}
+            showMentionRoles(matches,q,start,end);
+        });
+    }
+    void showMentionRoles(JSONArray found,String query,int start,int end){
+        final Dialog dlg=new Dialog(this);LinearLayout panel=col();panel.setPadding(dp(18),dp(16),dp(18),dp(18));panel.setBackground(shape(PANEL,20));panel.addView(heading("เลือก Role"));panel.addView(text("ผลการค้นหา: "+query,12,MUTED));panel.addView(text("Role ต้องเปิด Mentionable หรือบอทต้องมีสิทธิ์ Mention Everyone",11,MUTED));gap(panel,8);
+        ScrollView scroll=new ScrollView(this);LinearLayout list=col();scroll.addView(list);
+        for(int i=0;i<found.length();i++){JSONObject role=found.optJSONObject(i);if(role==null)continue;String id=role.optString("id"),name=role.optString("name");boolean canMention=role.optBoolean("mentionable");LinearLayout item=col();item.setPadding(dp(12),dp(10),dp(12),dp(10));item.setBackground(shape(PANEL2,12));TextView title=text("@"+name,14,TEXT);title.setTypeface(null,Typeface.BOLD);item.addView(title);item.addView(text(canMention?"Mentionable":"ต้องใช้สิทธิ์ MENTION_EVERYONE",11,MUTED));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(6);list.addView(item,p);item.setOnClickListener(v->{dlg.dismiss();roleNames.put(id,name);insertMentionText("<@&"+id+"> ",start,end);});}
+        if(list.getChildCount()==0)list.addView(text("ไม่พบบทบาทที่ตรงกับคำค้น",13,MUTED));
+        panel.addView(scroll,new LinearLayout.LayoutParams(-1,dp(280)));dlg.setContentView(panel);dlg.show();Window w=dlg.getWindow();if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(-1,-2);w.setGravity(Gravity.BOTTOM);}
+    }
     void lookupMentionMembers(String query,int start,int end){if(query==null||query.trim().isEmpty())return;String q=query.trim();String selectedChannel=channel;int requestGeneration=generation;api("GET","/guilds/"+guild+"/members/search?query="+Uri.encode(q)+"&limit=8",null,r->{if(requestGeneration!=generation||!selectedChannel.equals(channel)||(start>=0&&!q.equals(mentionQuery)))return;showMentionMembers(new JSONArray(r),q,start,end);});}
     void showMentionMembers(JSONArray found,String query,int start,int end){if(mentionDialog!=null&&mentionDialog.isShowing())mentionDialog.dismiss();mentionDialog=new Dialog(this);LinearLayout panel=col();panel.setPadding(dp(18),dp(16),dp(18),dp(18));panel.setBackground(shape(PANEL,20));TextView title=heading("เลือกสมาชิก");title.setTextSize(18);panel.addView(title);panel.addView(text("ผลการค้นหา: "+query,12,MUTED));gap(panel,8);ScrollView scroll=new ScrollView(this);LinearLayout list=col();scroll.addView(list);
         for(int i=0;i<found.length();i++){JSONObject member=found.optJSONObject(i);if(member==null)continue;JSONObject user=member.optJSONObject("user");if(user==null)user=new JSONObject();String id=user.optString("id","");String nick=cleanName(member.optString("nick",""),cleanName(user.optString("global_name",""),cleanName(user.optString("username",""),"สมาชิก")));String username=cleanName(user.optString("username",""),nick);LinearLayout option=col();option.setPadding(dp(12),dp(10),dp(12),dp(10));option.setBackground(shape(PANEL2,12));TextView n=text(nick,14,TEXT);n.setTypeface(null,Typeface.BOLD);option.addView(n);option.addView(text("@"+username+"  ·  "+id,11,MUTED));LinearLayout.LayoutParams op=new LinearLayout.LayoutParams(-1,-2);op.bottomMargin=dp(6);list.addView(option,op);option.setOnClickListener(v->{mentionDialog.dismiss();insertMention(id,start,end);});}
         if(list.getChildCount()==0)list.addView(text("ไม่พบสมาชิก หรือบอทไม่มีสิทธิ์ค้นหาสมาชิก",13,MUTED));panel.addView(scroll,new LinearLayout.LayoutParams(-1,dp(280)));mentionDialog.setContentView(panel);mentionDialog.show();Window w=mentionDialog.getWindow();if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(-1,-2);w.setGravity(Gravity.BOTTOM);}}
-    void insertMention(String userId,int start,int end){if(composer==null||userId.isEmpty())return;Editable e=composer.getText();int a=start<0?Math.max(0,composer.getSelectionStart()):Math.max(0,Math.min(start,e.length()));int b=end<0?a:Math.max(a,Math.min(end,e.length()));e.replace(a,b,"<@"+userId+"> ");composer.setSelection(Math.min(e.length(),a+userId.length()+4));composer.requestFocus();mentionQuery="";}
+    void insertMention(String userId,int start,int end){if(composer==null||userId.isEmpty())return;insertMentionText("<@"+userId+"> ",start,end);}
     void hideKeyboard(){try{((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(composer.getWindowToken(),0);}catch(Exception ignored){}}
     void pickFile(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivityForResult(i,71);}
     @Override protected void onActivityResult(int request,int result,Intent data){
@@ -313,7 +372,7 @@ public class MainActivity extends Activity {
         card.setOnLongClickListener(v->{messageMenu(id,name,raw,uid.equals(botId));return true;});
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(8);messages.addView(card,p);if(animate)animateIn(card,Math.min(messages.getChildCount(),6));
     }
-    String humanizeMentions(String raw,JSONArray users){if(users==null)return raw;String out=raw;for(int i=0;i<users.length();i++){JSONObject u=users.optJSONObject(i);if(u==null)continue;String id=u.optString("id","");String name=cleanName(u.optString("global_name",""),cleanName(u.optString("username",""),"สมาชิก"));if(!id.isEmpty())out=out.replace("<@"+id+">","@"+name).replace("<@!"+id+">","@"+name);}return out;}
+    String humanizeMentions(String raw,JSONArray users){String out=raw;if(users!=null)for(int i=0;i<users.length();i++){JSONObject u=users.optJSONObject(i);if(u==null)continue;String id=u.optString("id","");String name=cleanName(u.optString("global_name",""),cleanName(u.optString("username",""),"สมาชิก"));if(!id.isEmpty())out=out.replace("<@"+id+">","@"+name).replace("<@!"+id+">","@"+name);}java.util.regex.Matcher rm=java.util.regex.Pattern.compile("<@&([0-9]{17,20})>").matcher(out);StringBuffer sb=new StringBuffer();while(rm.find()){String id=rm.group(1),label=roleNames.containsKey(id)?"@"+roleNames.get(id):"@role";rm.appendReplacement(sb,java.util.regex.Matcher.quoteReplacement(label));}rm.appendTail(sb);return sb.toString();}
     void showUserProfile(String name,String id,JSONObject author){if(id.isEmpty())return;String type=author.optBoolean("bot")?"BOT":"MEMBER";dialog().setTitle(name).setMessage(type+"\nUser ID: "+id).setPositiveButton("คัดลอก ID",(d,w)->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("user_id",id));toast("คัดลอก User ID แล้ว");}).setNegativeButton("ปิด",null).show();}
     String formatTime(String iso){try{java.text.SimpleDateFormat in=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss",Locale.US);Date d=in.parse(iso.substring(0,19));return new SimpleDateFormat("dd MMM  HH:mm",Locale.getDefault()).format(d);}catch(Exception e){return iso;}}
     void openUrl(String u){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(u)));}catch(Exception e){toast("เปิดลิงก์ไม่ได้");}}
