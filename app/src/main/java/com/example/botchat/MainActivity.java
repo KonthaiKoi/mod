@@ -382,7 +382,7 @@ public class MainActivity extends Activity {
     }
     void addAttachmentPreview(LinearLayout parent,JSONObject file){
         if(file==null)return;String filename=file.optString("filename","ไฟล์แนบ"),url=file.optString("url",""),mime=file.optString("content_type","");if(url.isEmpty())return;
-        String lower=filename.toLowerCase(Locale.ROOT);if(mime.isEmpty()||mime.equals("application/octet-stream")){if(lower.matches(".*\\.(png|jpg|jpeg|webp|gif|bmp)$"))mime="image/*";else if(lower.matches(".*\\.(mp4|webm|m4v|mov|3gp)$"))mime="video/*";else if(lower.matches(".*\\.(mp3|m4a|aac|ogg|wav|flac)$"))mime="audio/*";else if(lower.endsWith(".pdf"))mime="application/pdf";}
+        String lower=filename.toLowerCase(Locale.ROOT);boolean videoByExtension=lower.matches(".*\\.(mp4|webm|m4v|mov|3gp|3g2|mkv|avi|mpeg|mpg|ogv|flv|wmv|mts|m2ts|ts|vob|asf)$");if(videoByExtension){mime="video/*";}else if(mime.isEmpty()||mime.equals("application/octet-stream")){if(lower.matches(".*\\.(png|jpg|jpeg|webp|gif|bmp)$"))mime="image/*";else if(lower.matches(".*\\.(mp3|m4a|aac|ogg|wav|flac)$"))mime="audio/*";else if(lower.endsWith(".pdf"))mime="application/pdf";}
         final String attachmentUrl=url, attachmentFilename=filename, attachmentMime=mime;
         if(mime.startsWith("image/")){
             TextView label=text("▧  "+filename,12,MUTED);label.setPadding(dp(38),dp(8),0,dp(4));parent.addView(label);
