@@ -284,7 +284,7 @@ public class MainActivity extends Activity {
     void scheduleMentionLookup(String content){
         if(composer==null)return;int cursor=Math.max(0,Math.min(composer.getSelectionStart(),content.length()));String before=content.substring(0,cursor);int at=before.lastIndexOf("@");
         if(at<0||(at>0&&(before.substring(at-1,at).equals("<")||Character.isLetterOrDigit(before.charAt(at-1))))){mentionQuery="";if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);return;}
-        String query=before.substring(at+1);if(query.contains(" ")||query.contains("\\n")){mentionQuery="";return;}
+        String query=before.substring(at+1);if(query.contains(" ")||query.contains("\n")){mentionQuery="";return;}
         if(query.isEmpty()){if(!"@picker".equals(mentionQuery)){mentionQuery="@picker";mentionStart=at;mentionEnd=cursor;if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);mentionLookupTask=()->promptMentionSearch();ui.postDelayed(mentionLookupTask,180);}return;}
         if(query.equalsIgnoreCase("everyone")||query.equalsIgnoreCase("here")){mentionStart=at;mentionEnd=cursor;mentionQuery="@picker";if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);mentionLookupTask=()->promptMentionSearch();ui.postDelayed(mentionLookupTask,120);return;}
         if(query.equals(mentionQuery))return;mentionQuery=query;mentionStart=at;mentionEnd=cursor;if(mentionLookupTask!=null)ui.removeCallbacks(mentionLookupTask);
@@ -381,7 +381,7 @@ public class MainActivity extends Activity {
     }
     void addAttachmentPreview(LinearLayout parent,JSONObject file){
         if(file==null)return;String filename=file.optString("filename","ไฟล์แนบ"),url=file.optString("url",""),mime=file.optString("content_type","");if(url.isEmpty())return;
-        String lower=filename.toLowerCase(Locale.ROOT);if(mime.isEmpty()){if(lower.matches(".*\\.(png|jpg|jpeg|webp|gif|bmp)$"))mime="image/*";else if(lower.matches(".*\\.(mp4|webm|m4v|mov|3gp)$"))mime="video/*";else if(lower.matches(".*\\.(mp3|m4a|aac|ogg|wav|flac)$"))mime="audio/*";else if(lower.endsWith(".pdf"))mime="application/pdf";}
+        String lower=filename.toLowerCase(Locale.ROOT);if(mime.isEmpty()||mime.equals("application/octet-stream")){if(lower.matches(".*\\.(png|jpg|jpeg|webp|gif|bmp)$"))mime="image/*";else if(lower.matches(".*\\.(mp4|webm|m4v|mov|3gp)$"))mime="video/*";else if(lower.matches(".*\\.(mp3|m4a|aac|ogg|wav|flac)$"))mime="audio/*";else if(lower.endsWith(".pdf"))mime="application/pdf";}
         if(mime.startsWith("image/")){
             TextView label=text("▧  "+filename,12,MUTED);label.setPadding(dp(38),dp(8),0,dp(4));parent.addView(label);
             ImageView preview=new ImageView(this);preview.setAdjustViewBounds(true);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setMaxHeight(dp(250));preview.setBackground(shape(PANEL2,12));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.leftMargin=dp(38);p.topMargin=dp(3);p.bottomMargin=dp(7);parent.addView(preview,p);Glide.with(this).load(url).into(preview);preview.setOnClickListener(v->showImagePreview(url,filename));
@@ -391,7 +391,7 @@ public class MainActivity extends Activity {
             TextView label=text("▶  "+filename,12,MUTED);label.setPadding(dp(38),dp(8),0,dp(4));parent.addView(label);
             FrameLayout frame=new FrameLayout(this);frame.setBackground(shape(0xFF111318,12));VideoView video=new VideoView(this);frame.addView(video,new FrameLayout.LayoutParams(-1,dp(205)));
             TextView play=text("▶  เล่นวิดีโอ",14,Color.WHITE);play.setGravity(Gravity.CENTER);play.setBackground(shape(0xCC30343F,12));FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(-2,dp(46),Gravity.CENTER);frame.addView(play,cp);
-            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(205));p.leftMargin=dp(38);p.bottomMargin=dp(8);parent.addView(frame,p);
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(205));p.leftMargin=dp(38);p.bottomMargin=dp(5);parent.addView(frame,p);TextView download=subtleAction("↓  ดาวน์โหลดวิดีโอ",()->downloadAttachment(url,filename,mime));LinearLayout.LayoutParams dpv=new LinearLayout.LayoutParams(-2,-2);dpv.leftMargin=dp(38);dpv.bottomMargin=dp(8);parent.addView(download,dpv);
             play.setOnClickListener(v->{if(activeVideoView!=null&&activeVideoView!=video){try{activeVideoView.stopPlayback();}catch(Exception ignored){}}if(activeAudioPlayer!=null){try{activeAudioPlayer.release();}catch(Exception ignored){}activeAudioPlayer=null;}
                 activeVideoView=video;mediaPlaying=true;video.setVideoURI(Uri.parse(url));MediaController controls=new MediaController(this);controls.setAnchorView(video);video.setMediaController(controls);video.setOnPreparedListener(mp->{play.setVisibility(View.GONE);video.start();controls.show(2500);});video.setOnCompletionListener(mp->{mediaPlaying=false;activeVideoView=null;play.setVisibility(View.VISIBLE);});video.setOnErrorListener((mp,what,extra)->{mediaPlaying=false;activeVideoView=null;play.setVisibility(View.VISIBLE);toast("รูปแบบวิดีโอนี้เล่นในเครื่องไม่ได้ ลองดาวน์โหลดไฟล์แทน");return true;});});
             return;
