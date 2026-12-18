@@ -1,4 +1,4 @@
-# BotChat Studio 4.1.1 Preview
+# BotChat Studio 4.1.2 Preview
 
 BotChat Studio is an independent Android workspace for managing Discord bot accounts and using server resources that those bots are permitted to access. It is not an official Discord app and does not log in as a human Discord user.
 
@@ -6,6 +6,7 @@ BotChat Studio is an independent Android workspace for managing Discord bot acco
 - Ignore the bot's own Gateway typing event and automatically clear other users' typing indicator after a short interval.
 - Render actual user, role, `@everyone`, and `@here` mentions in blue with a subtle highlight.
 - Replace multiple inline video surfaces with consistent video cards and a single aspect-ratio-fitted player dialog so each attachment can be opened independently.
+- Recognize additional common video filename extensions (MKV, AVI, MPEG/MPG, OGV, FLV, WMV, MTS/M2TS, TS, VOB, ASF, and 3G2) even when the server provides a generic MIME type.
 
 ## V4.1 improvements
 - Discord-style mention picker for `@everyone`, `@here`, individual users, and server roles. Sends explicit `allowed_mentions`, and asks before global or role notifications. Discord permissions still determine whether notifications are delivered.
