@@ -73,6 +73,8 @@ public class MainActivity extends Activity {
 
     interface Done { void run(String body) throws Exception; }
 
+    List<JSONObject> olderMsgs=new ArrayList<>();boolean noMoreOlder;String latestOldest="",messageFilter="";Set<String> seenIds=new HashSet<>();int fontSize=14;androidx.media3.exoplayer.ExoPlayer activeExo;
+    String lastMessagesRaw="",blockedToken="";long lastNetToast;
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
@@ -83,11 +85,11 @@ public class MainActivity extends Activity {
         language=prefs.getString("language","th");
         animationsEnabled=prefs.getBoolean("animations",true);
         confirmDelete=prefs.getBoolean("confirm_delete",true);
-        refreshSeconds=prefs.getInt("refresh_seconds",12);
+        refreshSeconds=prefs.getInt("refresh_seconds",12);fontSize=prefs.getInt("font_size",14);
         if(!profileId.isEmpty()) loadProfile(profileId);
         if(token.isEmpty()) accountPicker(); else { loadGuildCache(); accountHome(); refreshBotProfile(); }
     }
-    @Override protected void onStart(){super.onStart();visible=true;if(!token.isEmpty())connectGateway();if(screen==4)startPolling();}
+    @Override protected void onStart(){super.onStart();visible=true;blockedToken="";if(!token.isEmpty())connectGateway();if(screen==4)startPolling();}
     @Override protected void onStop(){super.onStop();visible=false;stopPolling();disconnectGateway();releaseActiveMedia();}
     int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
     String tr(String th,String en){return "en".equals(language)?en:th;}
@@ -227,8 +229,8 @@ public class MainActivity extends Activity {
     }
 
     void openChat(String id,String name){
-        releaseActiveMedia();channel=id;channelName=name;channelTopic="";animateMessageBatch=true;for(JSONObject item:channels)if(id.equals(item.optString("id"))){channelTopic=item.optString("topic","");break;}replyTo=null;editId=null;mentionQuery="";page("# "+name,4);
-        LinearLayout tools=row();tools.addView(subtleAction("‹ ช่อง",()->loadChannels()),new LinearLayout.LayoutParams(-2,-2));tools.addView(text("   "+name,15,TEXT),new LinearLayout.LayoutParams(0,-2,1));tools.addView(subtleAction("📌",()->showPinnedMessages()));tools.addView(subtleAction("↻",()->loadMessages()));body.addView(tools);if(!channelTopic.isEmpty()){TextView topic=text(channelTopic,11,MUTED);topic.setPadding(dp(5),dp(6),dp(5),dp(8));body.addView(topic);}
+        releaseActiveMedia();lastMessagesRaw="";olderMsgs.clear();noMoreOlder=false;latestOldest="";messageFilter="";seenIds.clear();channel=id;channelName=name;channelTopic="";animateMessageBatch=true;for(JSONObject item:channels)if(id.equals(item.optString("id"))){channelTopic=item.optString("topic","");break;}replyTo=null;editId=null;mentionQuery="";page("# "+name,4);
+        LinearLayout tools=row();tools.addView(subtleAction("‹ ช่อง",()->loadChannels()),new LinearLayout.LayoutParams(-2,-2));tools.addView(text("   "+name,15,TEXT),new LinearLayout.LayoutParams(0,-2,1));tools.addView(subtleAction("🔍",()->searchMessages()));tools.addView(subtleAction("📌",()->showPinnedMessages()));tools.addView(subtleAction("↻",()->loadMessages()));body.addView(tools);if(!channelTopic.isEmpty()){TextView topic=text(channelTopic,11,MUTED);topic.setPadding(dp(5),dp(6),dp(5),dp(8));body.addView(topic);}
         messageScroll=new ScrollView(this);messageScroll.setFillViewport(false);messages=col();messages.setPadding(dp(4),dp(10),dp(4),dp(10));messageScroll.addView(messages);body.addView(messageScroll,new LinearLayout.LayoutParams(-1,0,1));
         typingView=text("",12,MUTED);body.addView(typingView);
         LinearLayout bar=row();bar.setPadding(dp(4),dp(6),dp(4),dp(4));bar.setBackground(shape(PANEL,14));
@@ -351,8 +353,8 @@ public class MainActivity extends Activity {
     void startPolling(){stopPolling();poll=new Runnable(){public void run(){if(screen==4&&visible){loadMessages();ui.postDelayed(this,refreshSeconds*1000L);}}};ui.postDelayed(poll,refreshSeconds*1000L);}
     void stopPolling(){if(poll!=null)ui.removeCallbacks(poll);}
     void loadMessages(){
-        String selected=channel;if(mediaPlaying)return;api("GET","/channels/"+selected+"/messages?limit=50",null,r->{if(screen!=4||!selected.equals(channel)||mediaPlaying)return;boolean bottom=!messageScroll.canScrollVertically(1);messages.removeAllViews();JSONArray a=new JSONArray(r);boolean animate=animateMessageBatch;animateMessageBatch=false;
-            for(int i=a.length()-1;i>=0;i--)renderMessage(a.getJSONObject(i),animate);if(bottom)messageScroll.post(()->messageScroll.fullScroll(View.FOCUS_DOWN));
+        String selected=channel;if(mediaPlaying)return;api("GET","/channels/"+selected+"/messages?limit=50",null,r->{if(screen!=4||!selected.equals(channel)||mediaPlaying)return;if(r.equals(lastMessagesRaw))return;lastMessagesRaw=r;boolean bottom=!messageScroll.canScrollVertically(1);messages.removeAllViews();JSONArray a=new JSONArray(r);boolean animate=animateMessageBatch;animateMessageBatch=false;latestOldest=a.length()>0?a.getJSONObject(a.length()-1).optString("id"):"";if(!messageFilter.isEmpty())messages.addView(text("กำลังกรอง: \""+messageFilter+"\"",12,MUTED));if(!noMoreOlder&&a.length()>=50)messages.addView(subtleAction("↑ โหลดข้อความเก่ากว่า",()->loadOlder()));for(JSONObject o:olderMsgs)if(passesFilter(o))renderMessage(o,false);
+            for(int i=a.length()-1;i>=0;i--){JSONObject mo=a.getJSONObject(i);String mid=mo.optString("id");boolean fresh=animate||(!seenIds.isEmpty()&&!seenIds.contains(mid));seenIds.add(mid);if(passesFilter(mo))renderMessage(mo,fresh);}if(bottom)messageScroll.post(()->messageScroll.fullScroll(View.FOCUS_DOWN));
         });
     }
     void renderMessage(JSONObject m,boolean animate)throws Exception{
@@ -372,11 +374,13 @@ public class MainActivity extends Activity {
         head.addView(avatarFrame,new LinearLayout.LayoutParams(dp(42),dp(42)));final String profileName=name,profileUid=uid;final JSONObject profileAuthor=author;avatar.setOnClickListener(v->showUserProfile(profileName,profileUid,profileAuthor));
         LinearLayout meta=col();TextView authorView=text(name+(uid.equals(botId)?"  •  BOT":""),14,TEXT);authorView.setTypeface(null,Typeface.BOLD);meta.addView(authorView);
         String time=m.optString("timestamp");TextView stamp=text(formatTime(time)+(m.isNull("edited_timestamp")?"":"  •  แก้ไขแล้ว"),10,MUTED);meta.addView(stamp);LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(0,-2,1);mp.leftMargin=dp(8);head.addView(meta,mp);
+        JSONObject ref=m.optJSONObject("referenced_message");
+        if(ref!=null){JSONObject ra=ref.optJSONObject("author");String rn=ra==null?"?":cleanName(ra.optString("global_name",""),cleanName(ra.optString("username",""),"?"));String rc=ref.optString("content","");if(rc.length()>80)rc=rc.substring(0,80)+"…";TextView rv=text("↪ "+rn+": "+(rc.isEmpty()?"[ไฟล์แนบ]":rc),11,MUTED);rv.setPadding(dp(4),0,0,dp(4));card.addView(rv);}
         card.addView(head);
-        if(!raw.isEmpty()){TextView content=text("",14,TEXT);content.setText(styledMentions(raw,m.optJSONArray("mentions")));content.setGravity(Gravity.TOP);content.setPadding(dp(38),dp(7),0,dp(4));content.setAutoLinkMask(Linkify.WEB_URLS|Linkify.EMAIL_ADDRESSES);content.setMovementMethod(LinkMovementMethod.getInstance());card.addView(content);}
+        if(!raw.isEmpty()){TextView content=text("",fontSize,TEXT);content.setText(styledMentions(raw,m.optJSONArray("mentions")));content.setGravity(Gravity.TOP);content.setPadding(dp(38),dp(7),0,dp(4));content.setAutoLinkMask(Linkify.WEB_URLS|Linkify.EMAIL_ADDRESSES);content.setMovementMethod(LinkMovementMethod.getInstance());card.addView(content);}
         JSONArray attachments=m.optJSONArray("attachments");for(int i=0;attachments!=null&&i<attachments.length();i++)addAttachmentPreview(card,attachments.optJSONObject(i));
-        JSONArray embeds=m.optJSONArray("embeds");for(int i=0;embeds!=null&&i<embeds.length();i++){JSONObject e=embeds.getJSONObject(i);String desc=e.optString("title")+(e.optString("description").isEmpty()?"":"\n"+e.optString("description"));if(!desc.isEmpty()){TextView ev=text(desc,12,MUTED);ev.setPadding(dp(38),dp(4),0,dp(4));card.addView(ev);}}
-        JSONArray reactions=m.optJSONArray("reactions");if(reactions!=null&&reactions.length()>0){LinearLayout rr=row();for(int i=0;i<reactions.length();i++){JSONObject x=reactions.getJSONObject(i);String emoji=x.optJSONObject("emoji")==null?"?":x.getJSONObject("emoji").optString("name");TextView chip=text(emoji+" "+x.optInt("count"),12,TEXT);chip.setPadding(dp(8),dp(5),dp(8),dp(5));chip.setBackground(shape(PANEL2,8));chip.setOnClickListener(v->react(id,emoji));LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-2,-2);rp.rightMargin=dp(5);rr.addView(chip,rp);}card.addView(rr);}
+        JSONArray embeds=m.optJSONArray("embeds");for(int i=0;embeds!=null&&i<embeds.length();i++){JSONObject e=embeds.optJSONObject(i);if(e!=null)addEmbed(card,e);}
+        JSONArray reactions=m.optJSONArray("reactions");if(reactions!=null&&reactions.length()>0){LinearLayout rr=row();for(int i=0;i<reactions.length();i++){JSONObject x=reactions.getJSONObject(i);JSONObject eo=x.optJSONObject("emoji");String ename=eo==null?"?":eo.optString("name","?");String eid=eo==null?"":eo.optString("id","");final String key=eid.isEmpty()||eid.equals("null")?ename:ename+":"+eid;final boolean mine=x.optBoolean("me");TextView chip=text((key.equals(ename)?ename:":"+ename+":")+" "+x.optInt("count"),12,TEXT);chip.setPadding(dp(8),dp(5),dp(8),dp(5));chip.setBackground(shape(mine?0xFF3B4270:PANEL2,8));chip.setOnClickListener(v->toggleReaction(id,key,mine));LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-2,-2);rp.rightMargin=dp(5);rr.addView(chip,rp);}card.addView(rr);}
         card.setOnLongClickListener(v->{messageMenu(id,name,raw,uid.equals(botId));return true;});
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(8);messages.addView(card,p);if(animate)animateIn(card,Math.min(messages.getChildCount(),6));
     }
@@ -410,53 +414,66 @@ public class MainActivity extends Activity {
         row.setPadding(dp(8),dp(6),dp(8),dp(6));row.setBackground(shape(PANEL2,10));LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.leftMargin=dp(38);rp.bottomMargin=dp(7);parent.addView(row,rp);
     }
     void playVideo(String url,String filename){
-        if(activeVideoDialog!=null&&activeVideoDialog.isShowing())activeVideoDialog.dismiss();
-        if(activeAudioPlayer!=null){try{activeAudioPlayer.release();}catch(Exception ignored){}activeAudioPlayer=null;}
+        releaseActiveMedia();
         Dialog playerDialog=new Dialog(this);
         activeVideoDialog=playerDialog;
         LinearLayout panel=col();panel.setPadding(dp(12),dp(12),dp(12),dp(12));panel.setBackground(shape(BG,18));
         TextView title=text(filename,13,TEXT);title.setTypeface(null,Typeface.BOLD);title.setPadding(dp(3),dp(3),dp(3),dp(10));panel.addView(title);
-        FrameLayout videoFrame=new FrameLayout(this);videoFrame.setBackgroundColor(Color.BLACK);
-        VideoView video=new VideoView(this);video.setLayoutParams(new FrameLayout.LayoutParams(-1,dp(190),Gravity.CENTER));
-        videoFrame.addView(video);panel.addView(videoFrame,new LinearLayout.LayoutParams(-1,dp(190)));
-        LinearLayout buttons=row();buttons.setPadding(0,dp(8),0,0);
-        TextView download=subtleAction("↓ ดาวน์โหลด",()->downloadAttachment(url,filename,"video/*"));
-        buttons.addView(download,new LinearLayout.LayoutParams(0,-2,1));
-        buttons.addView(subtleAction("ปิด",playerDialog::dismiss));
-        panel.addView(buttons);
-        playerDialog.setContentView(panel);
-        playerDialog.setOnDismissListener(dialog->{
-            try{video.stopPlayback();}catch(Exception ignored){}
-            if(activeVideoView==video)activeVideoView=null;
-            if(activeVideoDialog==playerDialog)activeVideoDialog=null;
-            mediaPlaying=false;
+        FrameLayout frame=new FrameLayout(this);frame.setBackgroundColor(Color.BLACK);
+        androidx.media3.ui.PlayerView view=new androidx.media3.ui.PlayerView(this);
+        frame.addView(view,new FrameLayout.LayoutParams(-1,-1));
+        TextView status=text("กำลังโหลดวิดีโอ...",12,0xFFD5D9E2);status.setGravity(Gravity.CENTER);
+        frame.addView(status,new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER));
+        panel.addView(frame,new LinearLayout.LayoutParams(-1,dp(220)));
+        TextView info=text("",11,MUTED);panel.addView(info);
+        LinearLayout r1=row();r1.setPadding(0,dp(8),0,0);
+        r1.addView(subtleAction("▷ เปิดด้วยแอปอื่น",()->openExternalVideo(url)),new LinearLayout.LayoutParams(0,-2,1));
+        r1.addView(subtleAction("⧉ คัดลอกลิงก์",()->{((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("video_url",url));toast("คัดลอกลิงก์วิดีโอแล้ว");}),new LinearLayout.LayoutParams(0,-2,1));
+        panel.addView(r1);
+        LinearLayout r2=row();
+        r2.addView(subtleAction("↓ ดาวน์โหลด",()->downloadAttachment(url,filename,"video/*")),new LinearLayout.LayoutParams(0,-2,1));
+        r2.addView(subtleAction("ปิด",playerDialog::dismiss),new LinearLayout.LayoutParams(0,-2,1));
+        panel.addView(r2);
+        androidx.media3.exoplayer.DefaultRenderersFactory factory=new androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true);
+        androidx.media3.exoplayer.ExoPlayer player=new androidx.media3.exoplayer.ExoPlayer.Builder(this,factory).build();
+        activeExo=player;view.setPlayer(player);
+        player.addListener(new androidx.media3.common.Player.Listener(){
+            @Override public void onPlaybackStateChanged(int state){if(state==androidx.media3.common.Player.STATE_READY)status.setVisibility(View.GONE);}
+            @Override public void onVideoSizeChanged(androidx.media3.common.VideoSize size){
+                if(size.width<=0||size.height<=0)return;
+                int maxW=getResources().getDisplayMetrics().widthPixels-dp(48);int maxH=(int)(getResources().getDisplayMetrics().heightPixels*0.55f);
+                float scale=Math.min(maxW/(float)size.width,maxH/(float)size.height);
+                ViewGroup.LayoutParams lp=frame.getLayoutParams();lp.height=Math.max(dp(120),(int)(size.height*scale));frame.setLayoutParams(lp);
+            }
+            @Override public void onPlayerError(androidx.media3.common.PlaybackException error){
+                status.setVisibility(View.VISIBLE);status.setText("เครื่องนี้เล่นวิดีโอนี้ไม่ได้ (ตัวถอดรหัสไม่รองรับหรือไฟล์เสีย)\nลองกด \"เปิดด้วยแอปอื่น\" เช่น VLC หรือ MX Player");
+                info.setText("รหัสข้อผิดพลาด: "+error.getErrorCodeName());
+            }
         });
+        playerDialog.setContentView(panel);
+        playerDialog.setOnDismissListener(d->{try{player.release();}catch(Exception ignored){}if(activeExo==player)activeExo=null;if(activeVideoDialog==playerDialog)activeVideoDialog=null;mediaPlaying=false;});
         playerDialog.show();
         Window window=playerDialog.getWindow();
         if(window!=null){window.setBackgroundDrawableResource(android.R.color.transparent);window.setLayout(-1,-2);window.setGravity(Gravity.CENTER);}
-        activeVideoView=video;mediaPlaying=true;
-        MediaController controls=new MediaController(this);controls.setAnchorView(video);video.setMediaController(controls);
-        video.setOnPreparedListener(mp->{
-            int videoWidth=mp.getVideoWidth(),videoHeight=mp.getVideoHeight();
-            if(videoWidth>0&&videoHeight>0){
-                int maxWidth=getResources().getDisplayMetrics().widthPixels-dp(48);
-                int maxHeight=(int)(getResources().getDisplayMetrics().heightPixels*0.52f);
-                float scale=Math.min(maxWidth/(float)videoWidth,maxHeight/(float)videoHeight);
-                int fittedWidth=Math.max(1,(int)(videoWidth*scale));
-                int fittedHeight=Math.max(1,(int)(videoHeight*scale));
-                video.setLayoutParams(new FrameLayout.LayoutParams(fittedWidth,fittedHeight,Gravity.CENTER));
-                ViewGroup.LayoutParams frameParams=videoFrame.getLayoutParams();frameParams.height=fittedHeight;videoFrame.setLayoutParams(frameParams);
-                playerDialog.getWindow().setLayout(-1,-2);
-            }
-            video.start();controls.show(2500);
-        });
-        video.setOnCompletionListener(mp->{mediaPlaying=false;});
-        video.setOnErrorListener((mp,what,extra)->{
-            mediaPlaying=false;toast("เล่นวิดีโอนี้ไม่ได้ในเครื่อง ลองดาวน์โหลดไฟล์แทน");
-            playerDialog.dismiss();return true;
-        });
-        video.setVideoURI(Uri.parse(url));
+        mediaPlaying=true;
+        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.parse(url)));player.prepare();player.play();
     }
+    void openExternalVideo(String url){Intent i=new Intent(Intent.ACTION_VIEW);i.setDataAndType(Uri.parse(url),"video/*");try{startActivity(Intent.createChooser(i,"เปิดวิดีโอด้วย"));}catch(Exception e){toast("ไม่พบแอปเล่นวิดีโอ ลองติดตั้ง VLC หรือ MX Player");}}
+    void loadOlder(){
+        String before=olderMsgs.isEmpty()?latestOldest:olderMsgs.get(0).optString("id");if(before==null||before.isEmpty())return;
+        String ch=channel;
+        api("GET","/channels/"+ch+"/messages?limit=50&before="+before,null,r->{if(!ch.equals(channel))return;JSONArray a=new JSONArray(r);if(a.length()<50)noMoreOlder=true;for(int i=0;i<a.length();i++)olderMsgs.add(0,a.getJSONObject(i));lastMessagesRaw="";loadMessages();});
+    }
+    void searchMessages(){
+        EditText q=field("ค้นหาในข้อความที่โหลดอยู่",false);q.setText(messageFilter);
+        dialog().setTitle("ค้นหาข้อความ").setView(q).setPositiveButton("ค้นหา",(d,w)->{messageFilter=q.getText().toString().trim();lastMessagesRaw="";loadMessages();}).setNeutralButton("ล้าง",(d,w)->{messageFilter="";lastMessagesRaw="";loadMessages();}).setNegativeButton("ปิด",null).show();
+    }
+    boolean passesFilter(JSONObject m){
+        if(messageFilter.isEmpty())return true;JSONObject au=m.optJSONObject("author");
+        String hay=(m.optString("content","")+" "+(au==null?"":au.optString("username","")+" "+au.optString("global_name",""))+" "+m.optString("embeds","")).toLowerCase(Locale.ROOT);
+        return hay.contains(messageFilter.toLowerCase(Locale.ROOT));
+    }
+    void chooseFontSize(){String[] labels={"เล็ก (12)","ปกติ (14)","ใหญ่ (16)","ใหญ่มาก (18)"};int[] values={12,14,16,18};int checked=1;for(int i=0;i<values.length;i++)if(values[i]==fontSize)checked=i;dialog().setTitle("ขนาดตัวอักษรข้อความ").setSingleChoiceItems(labels,checked,(d,i)->{fontSize=values[i];prefs.edit().putInt("font_size",fontSize).apply();d.dismiss();settings();}).setNegativeButton("ยกเลิก",null).show();}
     String formatFileSize(long size){if(size<=0)return "ขนาดไฟล์ไม่ระบุ";if(size<1024)return size+" B";if(size<1024*1024)return String.format(Locale.US,"%.1f KB",size/1024.0);return String.format(Locale.US,"%.1f MB",size/(1024.0*1024.0));}
     void showImagePreview(String url,String filename){
         Dialog d=new Dialog(this);LinearLayout box=col();box.setPadding(dp(10),dp(10),dp(10),dp(10));box.setBackground(shape(BG,18));TextView title=text(filename,13,TEXT);title.setPadding(dp(5),dp(4),dp(5),dp(8));box.addView(title);
@@ -470,7 +487,7 @@ public class MainActivity extends Activity {
             player.setOnErrorListener((mp,what,extra)->{mediaPlaying=false;button.setText("▶ เล่นเสียง");mp.release();if(activeAudioPlayer==mp)activeAudioPlayer=null;toast("เล่นเสียงนี้ไม่ได้ ลองดาวน์โหลดไฟล์แทน");return true;});player.prepareAsync();button.setText("กำลังโหลดเสียง…");
         }catch(Exception e){mediaPlaying=false;toast("เปิดเสียงไม่สำเร็จ");}
     }
-    void releaseActiveMedia(){if(activeAudioPlayer!=null){try{activeAudioPlayer.release();}catch(Exception ignored){}activeAudioPlayer=null;}Dialog videoDialog=activeVideoDialog;activeVideoDialog=null;if(videoDialog!=null&&videoDialog.isShowing())videoDialog.dismiss();if(activeVideoView!=null){try{activeVideoView.stopPlayback();}catch(Exception ignored){}activeVideoView=null;}mediaPlaying=false;if(typingClearTask!=null){ui.removeCallbacks(typingClearTask);typingClearTask=null;}if(typingView!=null)typingView.setText("");}
+    void releaseActiveMedia(){if(activeExo!=null){try{activeExo.release();}catch(Exception ignored){}activeExo=null;}if(activeAudioPlayer!=null){try{activeAudioPlayer.release();}catch(Exception ignored){}activeAudioPlayer=null;}Dialog videoDialog=activeVideoDialog;activeVideoDialog=null;if(videoDialog!=null&&videoDialog.isShowing())videoDialog.dismiss();if(activeVideoView!=null){try{activeVideoView.stopPlayback();}catch(Exception ignored){}activeVideoView=null;}mediaPlaying=false;if(typingClearTask!=null){ui.removeCallbacks(typingClearTask);typingClearTask=null;}if(typingView!=null)typingView.setText("");}
     boolean isTextPreview(String filename,String mime){String f=filename.toLowerCase(Locale.ROOT);return mime.startsWith("text/")||mime.equals("application/json")||mime.equals("application/xml")||f.endsWith(".txt")||f.endsWith(".md")||f.endsWith(".json")||f.endsWith(".xml")||f.endsWith(".csv")||f.endsWith(".log");}
     void openAttachment(String url,String filename,String mime){if(filename.toLowerCase(Locale.ROOT).endsWith(".pdf")||mime.equals("application/pdf")){previewPdf(url,filename);return;}if(isTextPreview(filename,mime)){previewText(url,filename);return;}downloadAttachment(url,filename,mime);}
     void downloadAttachment(String url,String filename,String mime){try{DownloadManager manager=(DownloadManager)getSystemService(DOWNLOAD_SERVICE);DownloadManager.Request req=new DownloadManager.Request(Uri.parse(url)).setTitle(filename).setDescription("BotChat Studio · ดาวน์โหลดไฟล์แนบ").setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);if(mime!=null&&!mime.isEmpty())req.setMimeType(mime);manager.enqueue(req);toast("เริ่มดาวน์โหลด "+filename);}catch(Exception e){openUrl(url);}}
@@ -494,6 +511,7 @@ public class MainActivity extends Activity {
         }
     }
     CharSequence styledMentions(String raw,JSONArray users){
+        raw=raw.replaceAll("<a?:(\\w+):\\d+>",":$1:");
         SpannableStringBuilder out=new SpannableStringBuilder();
         java.util.regex.Pattern pattern=mentionPattern();
         java.util.regex.Matcher matcher=pattern.matcher(raw);
@@ -523,7 +541,54 @@ public class MainActivity extends Activity {
             cursor=matcher.end();
         }
         out.append(raw.substring(cursor));
-        return out;
+        return markdown(out);
+    }
+    void toggleReaction(String id,String key,boolean mine){api(mine?"DELETE":"PUT","/channels/"+channel+"/messages/"+id+"/reactions/"+Uri.encode(key)+"/@me",new byte[0],null,r->loadMessages());}
+    CharSequence markdown(SpannableStringBuilder b){
+        applyStyle(b,"```(?:[a-zA-Z0-9]+\\n)?([\\s\\S]+?)```",0);
+        applyStyle(b,"`([^`\\n]+)`",0);
+        applyStyle(b,"\\*\\*(.+?)\\*\\*",1);
+        applyStyle(b,"__(.+?)__",2);
+        applyStyle(b,"~~(.+?)~~",3);
+        applyStyle(b,"\\*([^*\\n]+)\\*",4);
+        return b;
+    }
+    void applyStyle(SpannableStringBuilder b,String regex,int kind){
+        java.util.regex.Pattern pattern=java.util.regex.Pattern.compile(regex);
+        int from=0;
+        while(from<=b.length()){
+            java.util.regex.Matcher m=pattern.matcher(b);
+            if(!m.find(from))break;
+            String inner=m.group(1);int at=m.start();int end=at+inner.length();
+            b.replace(at,m.end(),inner);
+            int flag=android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
+            if(kind==0){b.setSpan(new android.text.style.TypefaceSpan("monospace"),at,end,flag);b.setSpan(new BackgroundColorSpan(0x44000000),at,end,flag);}
+            else if(kind==1)b.setSpan(new StyleSpan(Typeface.BOLD),at,end,flag);
+            else if(kind==2)b.setSpan(new android.text.style.UnderlineSpan(),at,end,flag);
+            else if(kind==3)b.setSpan(new android.text.style.StrikethroughSpan(),at,end,flag);
+            else b.setSpan(new StyleSpan(Typeface.ITALIC),at,end,flag);
+            from=end;
+        }
+    }
+    void addEmbed(LinearLayout card,JSONObject e){
+        LinearLayout wrap=row();
+        View bar=new View(this);bar.setBackgroundColor(e.has("color")?(0xFF000000|e.optInt("color")):0xFF5865F2);
+        wrap.addView(bar,new LinearLayout.LayoutParams(dp(4),-1));
+        LinearLayout inner=col();inner.setPadding(dp(10),dp(8),dp(10),dp(8));inner.setBackground(shape(PANEL2,8));
+        JSONObject au=e.optJSONObject("author");
+        if(au!=null&&!au.optString("name","").isEmpty())inner.addView(text(au.optString("name"),11,MUTED));
+        String title=e.optString("title","");
+        if(!title.isEmpty()){TextView t=text("",14,TEXT);t.setText(markdown(new SpannableStringBuilder(title)));t.setTypeface(null,Typeface.BOLD);String url=e.optString("url","");if(!url.isEmpty()){t.setTextColor(0xFF69A8FF);t.setOnClickListener(v->openUrl(url));}inner.addView(t);}
+        String desc=e.optString("description","");
+        if(!desc.isEmpty()){TextView t=text("",13,TEXT);t.setText(markdown(new SpannableStringBuilder(desc.replaceAll("<a?:(\\w+):\\d+>",":$1:"))));t.setMovementMethod(LinkMovementMethod.getInstance());inner.addView(t);}
+        JSONArray fields=e.optJSONArray("fields");
+        for(int i=0;fields!=null&&i<fields.length();i++){JSONObject f=fields.optJSONObject(i);if(f==null)continue;TextView n=text(f.optString("name"),12,TEXT);n.setTypeface(null,Typeface.BOLD);inner.addView(n);TextView v=text("",12,MUTED);v.setText(markdown(new SpannableStringBuilder(f.optString("value"))));inner.addView(v);}
+        JSONObject img=e.optJSONObject("image");if(img==null)img=e.optJSONObject("thumbnail");
+        if(img!=null&&img.optString("url","").startsWith("http")){ImageView iv=new ImageView(this);iv.setAdjustViewBounds(true);iv.setMaxHeight(dp(260));iv.setScaleType(ImageView.ScaleType.FIT_START);inner.addView(iv,new LinearLayout.LayoutParams(-1,-2));loadImage(img.optString("url"),iv);}
+        JSONObject foot=e.optJSONObject("footer");
+        if(foot!=null&&!foot.optString("text","").isEmpty())inner.addView(text(foot.optString("text"),10,MUTED));
+        wrap.addView(inner,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams wp=new LinearLayout.LayoutParams(-1,-2);wp.leftMargin=dp(38);wp.topMargin=dp(4);card.addView(wrap,wp);
     }
     void showUserProfile(String name,String id,JSONObject author){if(id.isEmpty())return;String type=author.optBoolean("bot")?"BOT":"MEMBER";dialog().setTitle(name).setMessage(type+"\nUser ID: "+id).setPositiveButton("คัดลอก ID",(d,w)->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("user_id",id));toast("คัดลอก User ID แล้ว");}).setNegativeButton("ปิด",null).show();}
     String formatTime(String iso){try{java.text.SimpleDateFormat in=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss",Locale.US);Date d=in.parse(iso.substring(0,19));return new SimpleDateFormat("dd MMM  HH:mm",Locale.getDefault()).format(d);}catch(Exception e){return iso;}}
@@ -589,6 +654,7 @@ public class MainActivity extends Activity {
         c.addView(text(tr("สถานะบอทปัจจุบัน: ","Current bot status: ")+status,14,MUTED));gap(c,10);c.addView(action(tr("เปลี่ยนสถานะบอท","Change bot status"),()->chooseStatus()));gap(c,10);
         c.addView(subtleAction("แอนิเมชัน: "+(animationsEnabled?"เปิด":"ปิด"),()->{animationsEnabled=!animationsEnabled;prefs.edit().putBoolean("animations",animationsEnabled).apply();settings();}));gap(c,8);
         c.addView(subtleAction("ยืนยันก่อนลบข้อความ: "+(confirmDelete?"เปิด":"ปิด"),()->{confirmDelete=!confirmDelete;prefs.edit().putBoolean("confirm_delete",confirmDelete).apply();settings();}));gap(c,8);
+        c.addView(subtleAction("ขนาดตัวอักษรข้อความ: "+fontSize,()->chooseFontSize()));gap(c,8);
         c.addView(subtleAction("รีเฟรชแชตทุก "+refreshSeconds+" วินาที",()->chooseRefreshRate()));gap(c,8);
         c.addView(subtleAction("ตรวจสอบอัปเดต BotChat Studio",()->checkForUpdates()));gap(c,8);
         c.addView(subtleAction("สลับบัญชีบอท",()->{disconnectGateway();accountPicker();}));
@@ -604,12 +670,12 @@ public class MainActivity extends Activity {
     void globalMenu(){String[] a={tr("ภาพรวมบัญชี","Account overview"),tr("เซิร์ฟเวอร์","Servers"),tr("ช่องข้อความ","Channels"),tr("ตั้งค่า","Settings"),tr("บัญชีบอท","Bot accounts")};dialog().setItems(a,(d,i)->{if(i==0)accountHome();else if(i==1)serverPicker();else if(i==2)loadChannels();else if(i==3)settings();else accountPicker();}).show();}
 
     void connectGateway(){
-        if(socket!=null||!visible||token.isEmpty())return;gatewayReady=false;
+        if(socket!=null||!visible||token.isEmpty()||token.equals(blockedToken))return;gatewayReady=false;
         Request request=new Request.Builder().url("wss://gateway.discord.gg/?v=10&encoding=json").build();
         socket=http.newWebSocket(request,new WebSocketListener(){
             @Override public void onMessage(WebSocket ws,String s){ui.post(()->gateway(ws,s));}
             @Override public void onFailure(WebSocket ws,Throwable t,Response r){ui.post(()->scheduleReconnect(ws));}
-            @Override public void onClosed(WebSocket ws,int code,String reason){ui.post(()->{if(socket==ws)socket=null;if(visible&&!token.isEmpty())scheduleReconnect(null);});}
+            @Override public void onClosed(WebSocket ws,int code,String reason){ui.post(()->{if(socket==ws)socket=null;if(code==4004||code==4010||code==4011||code==4012||code==4013||code==4014){blockedToken=token;toast(code==4014||code==4013?"บอทยังไม่ได้เปิด Privileged Intents (Message Content) ใน Discord Developer Portal":code==4004?"Token ไม่ถูกต้อง":"Gateway ปฏิเสธการเชื่อมต่อ ("+code+")");return;}if(visible&&!token.isEmpty())scheduleReconnect(null);});}
             @Override public void onClosing(WebSocket ws,int code,String reason){ws.close(1000,null);}
         });
     }
@@ -626,7 +692,7 @@ public class MainActivity extends Activity {
             else if(op==7||op==9){scheduleReconnect(ws);}
             else if(op==0){String type=m.optString("t");JSONObject d=m.optJSONObject("d");if(d==null)return;
                 if(type.equals("READY")){gatewayReady=true;reconnects=0;}
-                if(screen==4&&channel.equals(d.optString("channel_id"))){if(type.equals("TYPING_START")){String typingUser=d.optString("user_id","");if(!typingUser.isEmpty()&&!typingUser.equals(botId)&&typingView!=null){typingView.setText("มีคนกำลังพิมพ์...");if(typingClearTask!=null)ui.removeCallbacks(typingClearTask);final TextView target=typingView;typingClearTask=()->{if(typingView==target)target.setText("");};ui.postDelayed(typingClearTask,6000);}}if(type.startsWith("MESSAGE_"))loadMessages();}
+                if(screen==4&&channel.equals(d.optString("channel_id"))){if(type.equals("TYPING_START")){String typingUser=d.optString("user_id","");if(!typingUser.isEmpty()&&!typingUser.equals(botId)&&typingView!=null){JSONObject tm=d.optJSONObject("member");JSONObject tu=tm==null?null:tm.optJSONObject("user");String who=tm==null?"มีคนกำลัง":cleanName(tm.optString("nick",""),cleanName(tu==null?"":tu.optString("global_name",""),cleanName(tu==null?"":tu.optString("username",""),"มีคน")));typingView.setText(who+" กำลังพิมพ์...");if(typingClearTask!=null)ui.removeCallbacks(typingClearTask);final TextView target=typingView;typingClearTask=()->{if(typingView==target)target.setText("");};ui.postDelayed(typingClearTask,6000);}}if(type.startsWith("MESSAGE_"))loadMessages();}
             }
         }catch(Exception ignored){}
     }
@@ -635,7 +701,7 @@ public class MainActivity extends Activity {
         api("GET","/guilds/"+id,null,r->{JSONObject full=new JSONObject(r);guilds.put(id,full);saveGuildCache();});
     }
     void scheduleReconnect(WebSocket ws){
-        if(ws!=null&&socket!=ws)return;disconnectGateway();if(!visible||token.isEmpty())return;
+        if(ws!=null&&socket!=ws)return;disconnectGateway();if(!visible||token.isEmpty()||token.equals(blockedToken))return;
         if(reconnectTask!=null)ui.removeCallbacks(reconnectTask);long delay=Math.min(30000,3000L*(++reconnects));
         reconnectTask=()->connectGateway();ui.postDelayed(reconnectTask,delay);
     }
@@ -645,13 +711,15 @@ public class MainActivity extends Activity {
     void api(String method,String path,byte[] data,String type,Done done){
         RequestBody b=data==null?null:RequestBody.create(data,type==null?null:MediaType.parse(type));apiBody(method,path,b,done);
     }
-    void apiBody(String method,String path,RequestBody body,Done done){
+    void apiBody(String method,String path,RequestBody body,Done done){apiBody(method,path,body,done,0);}
+    void apiBody(String method,String path,RequestBody body,Done done,int attempt){
         int requestGeneration=generation;
         Request.Builder b=new Request.Builder().url(API+path).header("Authorization","Bot "+token).header("User-Agent","DiscordBot (https://github.com/KonthaiKoi/mod, 3.0)");
         if(body!=null)b.method(method,body);else if(method.equals("GET")||method.equals("DELETE"))b.method(method,null);else b.method(method,RequestBody.create(new byte[0],null));
         http.newCall(b.build()).enqueue(new Callback(){
-            public void onFailure(Call call,IOException e){ui.post(()->{if(requestGeneration==generation)toast("เชื่อมต่อ Discord ไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วลองอีกครั้ง");});}
+            public void onFailure(Call call,IOException e){ui.post(()->{long now=System.currentTimeMillis();if(requestGeneration==generation&&now-lastNetToast>8000){lastNetToast=now;toast("เชื่อมต่อ Discord ไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วลองอีกครั้ง");}});}
             public void onResponse(Call call,Response response)throws IOException{try(ResponseBody rb=response.body()){String content=rb==null?"":rb.string();int code=response.code();ui.post(()->{if(requestGeneration!=generation)return;try{
+                if(code==429&&attempt<2){double wait=1;try{wait=new JSONObject(content).optDouble("retry_after",1);}catch(Exception ignored){}ui.postDelayed(()->apiBody(method,path,body,done,attempt+1),(long)(Math.max(0.3,wait)*1000)+200);return;}
                 if(code==401)toast("Token ไม่ถูกต้องหรือหมดอายุ");
                 else if(code==403)toast("บอทไม่มีสิทธิ์เข้าถึงข้อมูลนี้");
                 else if(code==404)toast("ไม่พบเซิร์ฟเวอร์ ช่อง หรือข้อความ");

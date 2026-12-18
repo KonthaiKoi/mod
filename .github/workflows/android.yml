@@ -9,6 +9,7 @@ permissions:
 env:
   JAVA_VERSION: '17'
   GRADLE_VERSION: '8.7'
+  APP_VERSION: '4.3.0'
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,18 +31,23 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Package complete source and debug APK bundle
+        env:
+          APP_VERSION: ${{ env.APP_VERSION }}
         run: |
           set -euo pipefail
-          BUNDLE_DIR="$RUNNER_TEMP/BotChat-Studio-4.1.2"
+          BUNDLE_DIR="$RUNNER_TEMP/BotChat-Studio-$APP_VERSION"
+          ARCHIVE_PATH="$RUNNER_TEMP/BotChat-Studio-$APP_VERSION-complete.zip"
           mkdir -p "$BUNDLE_DIR"
           git archive HEAD | tar -x -C "$BUNDLE_DIR"
-          cp app/build/outputs/apk/debug/app-debug.apk "$BUNDLE_DIR/BotChat-Studio-4.1.2-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$BUNDLE_DIR/BotChat-Studio-$APP_VERSION-debug.apk"
           cd "$BUNDLE_DIR"
-          zip -qr "$RUNNER_TEMP/BotChat-Studio-4.1.2-complete.zip" .
+          zip -qr "$ARCHIVE_PATH" .
+          sha256sum "$ARCHIVE_PATH"
+          ls -lh "$ARCHIVE_PATH"
       - uses: actions/upload-artifact@v4
         with:
-          name: BotChat-Studio-4.1.2-complete
-          path: ${{ runner.temp }}/BotChat-Studio-4.1.2-complete.zip
+          name: BotChat-Studio-${{ env.APP_VERSION }}-complete
+          path: ${{ runner.temp }}/BotChat-Studio-${{ env.APP_VERSION }}-complete.zip
           if-no-files-found: error
           retention-days: 30
       - name: Check whether stable signing is configured
