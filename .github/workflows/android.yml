@@ -41,7 +41,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: BotChat-Studio-4.1.2-complete
-          path: \${{ runner.temp }}/BotChat-Studio-4.1.2-complete.zip
+          path: ${{ runner.temp }}/BotChat-Studio-4.1.2-complete.zip
           if-no-files-found: error
           retention-days: 30
       - name: Check whether stable signing is configured
