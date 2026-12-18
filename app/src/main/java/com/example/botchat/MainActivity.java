@@ -428,7 +428,7 @@ public class MainActivity extends Activity {
         TextView info=text("",11,MUTED);panel.addView(info);
         LinearLayout r1=row();r1.setPadding(0,dp(8),0,0);
         r1.addView(subtleAction("▷ เปิดด้วยแอปอื่น",()->openExternalVideo(url)),new LinearLayout.LayoutParams(0,-2,1));
-        r1.addView(subtleAction("⧉ คัดลอกลิงก์",()->{((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("video_url",url));toast("คัดลอกลิงก์วิดีโอแล้ว");}),new LinearLayout.LayoutParams(0,-2,1));
+        r1.addView(subtleAction("⧉ คัดลอกลิงก์",()->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("video_url",url));toast("คัดลอกลิงก์วิดีโอแล้ว");}),new LinearLayout.LayoutParams(0,-2,1));
         panel.addView(r1);
         LinearLayout r2=row();
         r2.addView(subtleAction("↓ ดาวน์โหลด",()->downloadAttachment(url,filename,"video/*")),new LinearLayout.LayoutParams(0,-2,1));
