@@ -236,7 +236,7 @@ public class MainActivity extends Activity {
         TextView emojiButton=subtleAction("☺",()->showEmojiPicker());bar.addView(emojiButton);
         composer=field("ส่งข้อความใน #"+name,false);composer.setSingleLine(false);composer.setMinLines(1);composer.setMaxLines(4);composer.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2000)});bar.addView(composer,new LinearLayout.LayoutParams(0,-2,1));
         TextView mention=subtleAction("@",()->promptMentionSearch());bar.addView(mention);TextView send=action("➤",()->sendMessage());bar.addView(send);body.addView(bar);
-        composer.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int before,int count){scheduleMentionLookup(s.toString());}public void afterTextChanged(Editable e){if(e.length()>0&&System.currentTimeMillis()-typedAt>5000){typedAt=System.currentTimeMillis();api("POST","/channels/"+channel+"/typing",new byte[0],null,r->{});}}});
+        composer.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int before,int count){scheduleMentionLookup(s.toString());}public void afterTextChanged(Editable e){styleComposerMentions(e);if(e.length()>0&&System.currentTimeMillis()-typedAt>5000){typedAt=System.currentTimeMillis();api("POST","/channels/"+channel+"/typing",new byte[0],null,r->{});}}});
         refreshRoleNames();loadMessages();startPolling();
     }
     void refreshRoleNames(){String selectedGuild=guild;api("GET","/guilds/"+selectedGuild+"/roles",null,r->{if(!selectedGuild.equals(guild))return;try{JSONArray a=new JSONArray(r);roleNames.clear();for(int i=0;i<a.length();i++){JSONObject role=a.optJSONObject(i);if(role!=null)roleNames.put(role.optString("id"),role.optString("name"));}}catch(Exception ignored){}});}
@@ -479,9 +479,23 @@ public class MainActivity extends Activity {
     void showPdfPreview(File file,String filename){
         try{final ParcelFileDescriptor fd=ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY);final PdfRenderer renderer=new PdfRenderer(fd);final int[] current={0};Dialog d=new Dialog(this);LinearLayout panel=col();panel.setPadding(dp(12),dp(10),dp(12),dp(12));panel.setBackground(shape(BG,18));panel.addView(text(filename,13,TEXT));ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);ScrollView scroll=new ScrollView(this);scroll.addView(image);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));LinearLayout controls=row();TextView prev=subtleAction("‹ ก่อนหน้า",null),label=text("",12,MUTED),next=subtleAction("ถัดไป ›",null);controls.addView(prev);controls.addView(label,new LinearLayout.LayoutParams(0,-2,1));controls.addView(next);panel.addView(controls);Runnable draw=()->{try(PdfRenderer.Page page=renderer.openPage(current[0])){int width=dp(330),height=Math.max(1,width*page.getHeight()/page.getWidth());Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);page.render(bitmap,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);image.setImageBitmap(bitmap);label.setText((current[0]+1)+" / "+renderer.getPageCount());}catch(Exception e){toast("แสดงหน้า PDF ไม่สำเร็จ");}};prev.setOnClickListener(v->{if(current[0]>0){current[0]--;draw.run();}});next.setOnClickListener(v->{if(current[0]<renderer.getPageCount()-1){current[0]++;draw.run();}});d.setOnDismissListener(x->{try{renderer.close();fd.close();}catch(Exception ignored){}file.delete();});d.setContentView(panel);d.show();Window w=d.getWindow();if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.setLayout(-1,(int)(getResources().getDisplayMetrics().heightPixels*0.88));}draw.run();}catch(Exception e){file.delete();toast("เปิด PDF ไม่สำเร็จ ลองดาวน์โหลดไฟล์");}
     }
+    java.util.regex.Pattern mentionPattern(){
+        return java.util.regex.Pattern.compile("<@!?([0-9]{17,20})>|<@&([0-9]{17,20})>|(?i)(?<![A-Za-z0-9_])@(everyone|here)\\\\b");
+    }
+    void styleComposerMentions(Editable editable){
+        for(ForegroundColorSpan span:editable.getSpans(0,editable.length(),ForegroundColorSpan.class))editable.removeSpan(span);
+        for(BackgroundColorSpan span:editable.getSpans(0,editable.length(),BackgroundColorSpan.class))editable.removeSpan(span);
+        for(StyleSpan span:editable.getSpans(0,editable.length(),StyleSpan.class))editable.removeSpan(span);
+        java.util.regex.Matcher matcher=mentionPattern().matcher(editable);
+        while(matcher.find()){
+            editable.setSpan(new ForegroundColorSpan(0xFF69A8FF),matcher.start(),matcher.end(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            editable.setSpan(new BackgroundColorSpan(0x333D75D8),matcher.start(),matcher.end(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            editable.setSpan(new StyleSpan(Typeface.BOLD),matcher.start(),matcher.end(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+    }
     CharSequence styledMentions(String raw,JSONArray users){
         SpannableStringBuilder out=new SpannableStringBuilder();
-        java.util.regex.Pattern pattern=java.util.regex.Pattern.compile("<@!?([0-9]{17,20})>|<@&([0-9]{17,20})>|(?i)(?<![A-Za-z0-9_])@(everyone|here)\\b");
+        java.util.regex.Pattern pattern=mentionPattern();
         java.util.regex.Matcher matcher=pattern.matcher(raw);
         int cursor=0;
         while(matcher.find()){
