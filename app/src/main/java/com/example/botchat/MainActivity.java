@@ -441,9 +441,14 @@ public class MainActivity extends Activity {
             @Override public void onPlaybackStateChanged(int state){if(state==androidx.media3.common.Player.STATE_READY)status.setVisibility(View.GONE);}
             @Override public void onVideoSizeChanged(androidx.media3.common.VideoSize size){
                 if(size.width<=0||size.height<=0)return;
-                int maxW=getResources().getDisplayMetrics().widthPixels-dp(48);int maxH=(int)(getResources().getDisplayMetrics().heightPixels*0.55f);
-                float scale=Math.min(maxW/(float)size.width,maxH/(float)size.height);
-                ViewGroup.LayoutParams lp=frame.getLayoutParams();lp.height=Math.max(dp(120),(int)(size.height*scale));frame.setLayoutParams(lp);
+                float pixelRatio=size.pixelWidthHeightRatio>0f?size.pixelWidthHeightRatio:1f;
+                float aspect=(size.width*pixelRatio)/(float)size.height;
+                if(size.unappliedRotationDegrees==90||size.unappliedRotationDegrees==270)aspect=1f/aspect;
+                if(!Float.isFinite(aspect)||aspect<=0f)return;
+                int maxW=getResources().getDisplayMetrics().widthPixels-dp(48);
+                int maxH=(int)(getResources().getDisplayMetrics().heightPixels*0.55f);
+                int fittedHeight=Math.min(maxH,Math.max(dp(120),Math.round(maxW/aspect)));
+                ViewGroup.LayoutParams lp=frame.getLayoutParams();lp.height=fittedHeight;frame.setLayoutParams(lp);
             }
             @Override public void onPlayerError(androidx.media3.common.PlaybackException error){
                 status.setVisibility(View.VISIBLE);status.setText("เครื่องนี้เล่นวิดีโอนี้ไม่ได้ (ตัวถอดรหัสไม่รองรับหรือไฟล์เสีย)\nลองกด \"เปิดด้วยแอปอื่น\" เช่น VLC หรือ MX Player");
@@ -451,7 +456,7 @@ public class MainActivity extends Activity {
             }
         });
         playerDialog.setContentView(panel);
-        playerDialog.setOnDismissListener(d->{try{player.release();}catch(Exception ignored){}if(activeExo==player)activeExo=null;if(activeVideoDialog==playerDialog)activeVideoDialog=null;mediaPlaying=false;});
+        playerDialog.setOnDismissListener(d->{if(activeExo==player){activeExo=null;try{player.release();}catch(Exception ignored){}}if(activeVideoDialog==playerDialog)activeVideoDialog=null;mediaPlaying=false;});
         playerDialog.show();
         Window window=playerDialog.getWindow();
         if(window!=null){window.setBackgroundDrawableResource(android.R.color.transparent);window.setLayout(-1,-2);window.setGravity(Gravity.CENTER);}

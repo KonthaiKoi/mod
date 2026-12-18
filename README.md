@@ -1,6 +1,11 @@
-# BotChat Studio 4.3.0 Preview
+# BotChat Studio 4.3.1 Preview
 
 BotChat Studio is an independent Android workspace for managing Discord bot accounts and using server resources those bots are authorized to access. It is not an official Discord app and does not log in as a human Discord user. Bot Tokens only.
+
+## 4.3.1 improvements
+
+- Fit the in-app player using video pixel-aspect-ratio and rotation metadata, improving portrait, anamorphic, and rotated-video sizing.
+- Guard ExoPlayer release so closing the video dialog and stopping the activity do not release the same player instance twice.
 
 ## 4.3.0 improvements
 
@@ -23,7 +28,7 @@ BotChat Studio is an independent Android workspace for managing Discord bot acco
 ## Build configuration
 
 - Application ID: `com.example.botchat` (keep stable for Android updates).
-- Version name: `4.3.0`; version code: `10`.
+- Version name: `4.3.1`; version code: `11`.
 - Minimum SDK 26; compile/target SDK 34.
 - Android Gradle Plugin 8.5.2; CI Java 17 and Gradle 8.7.
 - OkHttp 4.12.0; Glide 4.16.0; AndroidX Media3 ExoPlayer/UI 1.3.1.

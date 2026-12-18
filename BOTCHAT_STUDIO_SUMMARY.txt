@@ -1,12 +1,12 @@
-BOTCHAT STUDIO 4.3.0
+BOTCHAT STUDIO 4.3.1
 PROJECT SUMMARY AND HANDOVER NOTES
 Source basis: user-provided BotChat-Studio-4_3_0-source.zip, MainActivity.java and build.gradle
 Date: 18 December 2026
 Repository: https://github.com/KonthaiKoi/mod
 Development branch: botchat-v4-feature-complete
 Application ID: com.example.botchat
-Version name: 4.3.0
-Version code: 10
+Version name: 4.3.1
+Version code: 11
 
 ============================================================
 1. PROJECT PURPOSE
@@ -23,7 +23,7 @@ The project provides a Discord-inspired dark workspace for bot profiles, server/
 - Platform: Android
 - Main implementation: Java
 - Application ID: com.example.botchat
-- Version name: 4.3.0
+- Version name: 4.3.1
 - Version code: 10
 - Minimum Android SDK: 26
 - Compile SDK: 34
@@ -112,7 +112,8 @@ Implemented:
 - Consistent video attachment cards.
 - Video playback through Media3 ExoPlayer in an in-app player dialog.
 - Decoder fallback enabled in ExoPlayer's renderer factory.
-- Video player sizing adjusted from the reported video dimensions.
+- Video player sizing adjusted using reported dimensions, pixel aspect ratio, and rotation metadata.
+- Player release is guarded against duplicate release during activity shutdown and dialog dismissal.
 - Video error display includes the player error code and provides user-controlled alternatives: open in another installed app, copy the URL, or download.
 - Video filename detection for MP4, WebM, M4V, MOV, 3GP, 3G2, MKV, AVI, MPEG, MPG, OGV, FLV, WMV, MTS, M2TS, TS, VOB, and ASF.
 - PDF preview using Android PdfRenderer with page navigation.
@@ -159,7 +160,7 @@ Some features depend on Discord bot permissions and privileged intents. Message 
 ============================================================
 
 The supplied app/build.gradle specifies:
-- versionName 4.3.0
+- versionName 4.3.1
 - versionCode 10
 - Media3 ExoPlayer 1.3.1
 - Media3 UI 1.3.1
@@ -176,7 +177,7 @@ The complete ZIP contains tracked repository source files plus the Debug APK and
 
 A successful GitHub Actions build proves that the project compiles and the workflow can produce artifacts. It does not prove that every feature works on a physical Android device.
 
-Recommended checks after installing the 4.3.0 Debug APK:
+Recommended checks after installing the 4.3.1 Debug APK:
 1. Confirm the existing bot profile can be loaded. Do not uninstall the old app without backing up necessary data.
 2. Open a server and channel the bot is authorized to access.
 3. Verify the typing indicator ignores the active bot and shows other members.
